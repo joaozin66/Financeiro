@@ -105,7 +105,13 @@ export default function FinanceApp() {
   const accLabel = (id: string) => { const a = accById[id]; if (!a) return ""; return a.type === "CREDIT" ? `Cartão ${a.name}` : a.name; };
   const isCard = (t: Tx) => accById[t.account_id]?.type === "CREDIT";
   const inScope = (t: Tx) => scope === "all" || (scope === "card") === isCard(t);
-  const inbox = txs.filter((t) => !t.category_id);
+  // Saldo em atraso/rotativo do cartão: o banco tira da fatura vencida ("Crédito de atraso") e põe na seguinte ("Saldo em atraso").
+  // Não é gasto nem pagamento: é a dívida que ficou pendente e passou para o mês seguinte.
+  const CARRY = /^(saldo em (atraso|rotativo)|cr[eé]dito de (atraso|rotativo))/i;
+  const isCarry = (t: Tx) => accById[t.account_id]?.type === "CREDIT" && CARRY.test(t.description.trim());
+  const shiftMonth = (m: string, n: number) => { const x = new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1 + n, 1); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`; };
+  const carryIn = (accId: string, m: string) => txs.filter((t) => t.account_id === accId && t.date.startsWith(m) && isCarry(t) && t.amount < 0).reduce((s, t) => s + t.amount, 0);
+  const inbox = txs.filter((t) => !t.category_id && !isCarry(t));
   // Caixa = o que passou pela conta corrente. Fatura paga é saída; transferência entre contas minhas, investimento e rendimento ficam fora.
   const bankIds = new Set(accs.filter((a) => a.type !== "CREDIT").map((a) => a.id));
   const isFatura = (t: Tx) => catById[t.category_id ?? ""]?.name === "Pagamento de fatura" || (!!t.transfer_with && accById[t.transfer_with]?.type === "CREDIT");
@@ -336,7 +342,12 @@ export default function FinanceApp() {
   }
 
   function MonthPick() {
-    return <input type="month" aria-label="Mês" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} style={{ maxWidth: 200 }} />;
+    const list: string[] = [];
+    for (let m = thisMonth(); m >= IMPORT_START.slice(0, 7); m = shiftMonth(m, -1)) list.push(m);
+    if (!list.includes(month)) list.push(month);
+    return (<select className="mpick" aria-label="Mês" value={month} onChange={(e) => setMonth(e.target.value)}>
+      {list.map((m) => <option key={m} value={m}>{monthName(m).replace(/^./, (c) => c.toUpperCase())}{m === thisMonth() && isOpen(m) ? " (aberto)" : ""}</option>)}
+    </select>);
   }
 
   function List() {
@@ -357,7 +368,7 @@ export default function FinanceApp() {
       <ul className="list">{rows.map((t) => (
         <li key={t.id}>
           <span className="d">{t.description}</span><span className={`v ${t.amount < 0 ? "neg" : "pos"}`}>{brl(t.amount)}</span>
-          <span className="tag">{day(t.date)} · {accLabel(t.account_id)}{t.transfer_with !== null && t.transfer_with !== undefined ? <b className="xfer"> ↔ {t.transfer_with === "INVEST" ? "Investimentos" : t.transfer_with ? accLabel(t.transfer_with) || "outra conta" : "outra conta"}</b> : t.auto ? " · automático" : ""}</span><span />
+          <span className="tag">{day(t.date)} · {accLabel(t.account_id)}{isCarry(t) ? " · saldo em atraso transportado, não conta como gasto" : ""}{t.transfer_with !== null && t.transfer_with !== undefined ? <b className="xfer"> ↔ {t.transfer_with === "INVEST" ? "Investimentos" : t.transfer_with ? accLabel(t.transfer_with) || "outra conta" : "outra conta"}</b> : t.auto ? " · automático" : ""}</span><span />
           <select aria-label={`Categoria de ${t.description}`} value={t.category_id ?? ""} onChange={(e) => setCategory(t.id, e.target.value)}>
             <option value="">Sem categoria</option>
             {([["A pagar (despesas)", "expense"], ["A receber (receitas)", "income"], ["Não conta no resumo", "ignore"]] as const).map(([label, k]) => (
@@ -370,7 +381,7 @@ export default function FinanceApp() {
   }
 
   function Summary() {
-    const m = txs.filter((t) => t.date.startsWith(month) && catById[t.category_id ?? ""]?.kind !== "ignore" && inScope(t));
+    const m = txs.filter((t) => t.date.startsWith(month) && catById[t.category_id ?? ""]?.kind !== "ignore" && !isCarry(t) && inScope(t));
     const inc = m.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
     const outs = m.filter((t) => t.amount < 0);
     const bankOut = outs.filter((t) => !isCard(t)), cardOut = outs.filter(isCard);
@@ -388,12 +399,12 @@ export default function FinanceApp() {
       <p className="tag">Gasto por compra: o cartão conta na data da compra; fatura paga, transferências e rendimentos ficam fora.</p>
       {scope === "all" ? (
         <div className="grid2" style={{ marginTop: 12 }}>
-          <section className="panel"><div className="row"><h2 style={{ margin: 0 }}>Conta corrente</h2><b className="neg">{brl(-sum(bankOut))}</b></div><Breakdown rows={bankOut} total={sum(bankOut)} same={(t) => !isCard(t) && catById[t.category_id ?? ""]?.kind !== "ignore"} /></section>
-          <section className="panel"><div className="row"><h2 style={{ margin: 0 }}>Cartão de crédito</h2><b className="neg">{brl(-sum(cardOut))}</b></div><Breakdown rows={cardOut} total={sum(cardOut)} same={(t) => isCard(t) && catById[t.category_id ?? ""]?.kind !== "ignore"} /></section>
+          <section className="panel"><div className="row"><h2 style={{ margin: 0 }}>Conta corrente</h2><b className="neg">{brl(-sum(bankOut))}</b></div><Breakdown rows={bankOut} total={sum(bankOut)} same={(t) => !isCard(t) && catById[t.category_id ?? ""]?.kind !== "ignore" && !isCarry(t)} /></section>
+          <section className="panel"><div className="row"><h2 style={{ margin: 0 }}>Cartão de crédito</h2><b className="neg">{brl(-sum(cardOut))}</b></div><Breakdown rows={cardOut} total={sum(cardOut)} same={(t) => isCard(t) && catById[t.category_id ?? ""]?.kind !== "ignore" && !isCarry(t)} /></section>
         </div>
       ) : (<>
         <h2>Gastos por categoria</h2>
-        <Breakdown rows={outs} total={out} same={(t) => inScope(t) && catById[t.category_id ?? ""]?.kind !== "ignore"} />
+        <Breakdown rows={outs} total={out} same={(t) => inScope(t) && catById[t.category_id ?? ""]?.kind !== "ignore" && !isCarry(t)} />
       </>)}
     </>);
   }
@@ -402,7 +413,7 @@ export default function FinanceApp() {
     if (!items.length) return Inbox();
     const months: string[] = [];
     { const d = new Date(Number(month.slice(0, 4)), Number(month.slice(5)) - 1, 1); for (let i = 5; i >= 0; i--) { const x = new Date(d.getFullYear(), d.getMonth() - i, 1); months.push(`${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`); } }
-    const counts = (t: Tx) => catById[t.category_id ?? ""]?.kind !== "ignore";
+    const counts = (t: Tx) => catById[t.category_id ?? ""]?.kind !== "ignore" && !isCarry(t);
     const stats = months.map((m) => {
       const r = txs.filter((t) => t.date.startsWith(m) && isCash(t));
       return { m, open: isOpen(m), inc: r.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0), out: r.filter((t) => t.amount < 0).reduce((s, t) => s - t.amount, 0) };
@@ -524,10 +535,19 @@ export default function FinanceApp() {
     };
     const sel = ledgers.find((l) => l.id === ledger) ?? ledgers[0];
     const { opening, closing, mo } = calc(sel);
-    const inc = mo.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
-    const out = mo.filter((t) => t.amount < 0).reduce((s, t) => s + t.amount, 0);
+    const inc = mo.filter((t) => t.amount > 0 && !isCarry(t)).reduce((s, t) => s + t.amount, 0);
+    const out = mo.filter((t) => t.amount < 0 && !isCarry(t)).reduce((s, t) => s + t.amount, 0);
     let run = opening;
     const card = accs.find((x) => x.id === sel.id && x.type === "CREDIT");
+    const mName = (m: string) => monthName(m).split(" ")[0];
+    const lateIn = card ? carryIn(card.id, month) : 0; // atraso do mês anterior que entrou na dívida deste mês
+    const lateOut = card ? carryIn(card.id, shiftMonth(month, 1)) : 0; // o que ficou pendente deste mês e passou para o seguinte
+    const show = mo.filter((t) => !isCarry(t));
+    const lateNote = card && (lateIn !== 0 || lateOut !== 0) && (
+      <div className="late">
+        {lateIn !== 0 && <div><span>Em atraso de {mName(shiftMonth(month, -1))}, somado à dívida deste mês</span><b className="neg">{brl(lateIn)}</b></div>}
+        {lateOut !== 0 && <div><span>Ficou pendente de pagamento e passou para {mName(shiftMonth(month, 1))}</span><b className="neg">{brl(lateOut)}</b></div>}
+      </div>);
     const nextDue = (d: number) => { const t = new Date(); let x = new Date(t.getFullYear(), t.getMonth(), d); if (x < new Date(t.getFullYear(), t.getMonth(), t.getDate())) x = new Date(t.getFullYear(), t.getMonth() + 1, d); return x.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" }); };
     const other = (t: Tx) => (sel.id === "INVEST" ? accLabel(t.transfer_with ?? "") : t.transfer_with === "INVEST" ? "Investimentos" : t.transfer_with === "OUT" ? "Fora do app" : t.transfer_with ? accLabel(t.transfer_with) : "");
 
@@ -548,12 +568,13 @@ export default function FinanceApp() {
         <span className="tag">{card.bill_due_day ? `Próximo pagamento: ${nextDue(card.bill_due_day)}` : card.pluggy_due_date ? `Banco informa vencimento em ${day(card.pluggy_due_date)}` : "Informe o dia em que você paga a fatura"}</span>
       </label>)}
 
-      {!tracked ? <div className="empty">Os saldos são controlados a partir de novembro/2026. Escolha novembro ou um mês depois.</div> : (<>
+      {!tracked ? <><div className="empty">Os saldos são controlados a partir de novembro/2026. Escolha novembro ou um mês depois.</div>{lateNote}</> : (<>
         <div className="stmt" role="table" aria-label={`Extrato ${sel.name}`}>
           <div className="sr sh" role="row"><span>Data</span><span>Descrição</span><span>Categoria</span><span className="n">Entrada</span><span className="n">Saída</span><span className="n">Saldo</span></div>
           <div className="sr so" role="row"><span>{day(start)}</span><span>Saldo anterior</span><span /><span /><span /><span className={`n ${opening < 0 ? "neg" : ""}`}>{brl(opening)}</span></div>
-          {mo.length === 0 && <div className="sr" role="row"><span /><span className="tag">Nenhuma movimentação neste mês.</span></div>}
-          {mo.map((t) => { run += t.amount; const c = catById[t.category_id ?? ""]; const xf = isXfer(t) || sel.id === "INVEST"; return (
+          {lateIn !== 0 && <div className="sr" role="row"><span /><span className="tag">dos quais {brl(lateIn)} em atraso de {mName(shiftMonth(month, -1))}</span></div>}
+          {show.length === 0 && <div className="sr" role="row"><span /><span className="tag">Nenhuma movimentação neste mês.</span></div>}
+          {mo.map((t) => { run += t.amount; if (isCarry(t)) return null; const c = catById[t.category_id ?? ""]; const xf = isXfer(t) || sel.id === "INVEST"; return (
             <div className={`sr${xf ? " sx" : ""}`} role="row" key={t.id}>
               <span>{day(t.date)}</span>
               <span className="ds">{sel.id === "INVEST" ? (t.amount > 0 ? "Aplicação" : "Resgate") : t.description}</span>
@@ -569,6 +590,7 @@ export default function FinanceApp() {
           <div><span>Saídas</span><b className="neg">{brl(-out)}</b></div>
           <div><span>Saldo final</span><b className={closing < 0 ? "neg" : ""}>{brl(closing)}</b></div>
         </div>
+        {lateNote}
         <p className="tag">Transferências (↔) saem negativas de uma conta e entram positivas na outra. Pagar a fatura com a conta corrente é saída na conta e entrada no cartão.{sel.id === "INVEST" ? " O saldo dos investimentos vem do banco e já inclui os rendimentos." : ""}</p>
       </>)}
     </>);
