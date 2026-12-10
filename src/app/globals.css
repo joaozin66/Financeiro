@@ -75,3 +75,10 @@ kbd{font:600 11px/1 Manrope,sans-serif;color:var(--mut);border:1px solid var(--l
 .sugbtn small{font-size:12px;font-weight:700;color:var(--link)}
 .pick{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
 .pick select{flex:1;min-width:200px}
+.seg{display:inline-flex;background:var(--card);border-radius:12px;padding:4px;gap:4px;flex-wrap:wrap}
+.seg button{min-height:38px;padding:0 14px;border:0;border-radius:9px;background:none;color:var(--mut);font-weight:700;font-size:14px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--bg);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.15)}
+.panel .seg{background:var(--bg)}
+.split{display:flex;height:12px;border-radius:6px;overflow:hidden;background:var(--line)}
+.split i{display:block;height:100%}
+.bank{background:#2e6f8e}.cardc{background:#c2185b}

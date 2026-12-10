@@ -39,6 +39,7 @@ export default function FinanceApp() {
   const [busy, setBusy] = useState(false);
   const [month, setMonth] = useState(thisMonth());
   const [accFilter, setAccFilter] = useState("all");
+  const [scope, setScope] = useState<"all" | "bank" | "card">("all");
   const [q, setQ] = useState("");
   const [similar, setSimilar] = useState(true);
   const [last, setLast] = useState<{ ids: string[]; name: string } | null>(null);
@@ -88,6 +89,8 @@ export default function FinanceApp() {
   const catById = useMemo(() => Object.fromEntries(cats.map((c) => [c.id, c])), [cats]);
   const accById = useMemo(() => Object.fromEntries(accs.map((a) => [a.id, a])), [accs]);
   const accLabel = (id: string) => { const a = accById[id]; if (!a) return ""; return a.type === "CREDIT" ? `Cartão ${a.name}` : a.name; };
+  const isCard = (t: Tx) => accById[t.account_id]?.type === "CREDIT";
+  const inScope = (t: Tx) => scope === "all" || (scope === "card") === isCard(t);
   const inbox = txs.filter((t) => !t.category_id);
   const ruleMap = useMemo(() => new Map(rules.map((r) => [r.pattern, r.category_id])), [rules]);
   const catByName = useMemo(() => Object.fromEntries(cats.map((c) => [c.name, c])), [cats]);
@@ -236,20 +239,44 @@ export default function FinanceApp() {
     </>);
   }
 
+  function Scope() {
+    const opts: [typeof scope, string][] = [["all", "Tudo"], ["bank", "Conta corrente"], ["card", "Cartão de crédito"]];
+    return (
+      <div className="seg" role="group" aria-label="Mostrar">
+        {opts.map(([v, l]) => <button key={v} aria-pressed={scope === v} onClick={() => { setScope(v); setAccFilter("all"); }}>{l}</button>)}
+      </div>);
+  }
+
+  function Breakdown({ rows, total }: { rows: Tx[]; total: number }) {
+    const by: Record<string, number> = {};
+    rows.forEach((t) => { const k = t.category_id ?? "none"; by[k] = (by[k] || 0) - t.amount; });
+    const arr = Object.entries(by).sort((a, b) => b[1] - a[1]);
+    const max = arr[0]?.[1] || 1;
+    if (!arr.length) return <div className="empty">Sem gastos neste mês.</div>;
+    return (<>{arr.map(([k, v]) => { const c = catById[k]; return (
+      <div className="bar" key={k}>
+        <div className="row"><span>{c?.name ?? "Sem categoria"}</span><b style={{ whiteSpace: "nowrap" }}>{brl(v)} · {Math.round((v / (total || 1)) * 100)}%</b></div>
+        <div className="t"><div className="f" style={{ width: `${(v / max) * 100}%`, background: c?.color ?? "#c3cad2" }} /></div>
+      </div>); })}</>);
+  }
+
   function MonthPick() {
     return <input type="month" aria-label="Mês" value={month} onChange={(e) => e.target.value && setMonth(e.target.value)} style={{ maxWidth: 200 }} />;
   }
 
   function List() {
-    const rows = txs.filter((t) => t.date.startsWith(month) && (accFilter === "all" || t.account_id === accFilter)
+    const rows = txs.filter((t) => t.date.startsWith(month) && inScope(t) && (accFilter === "all" || t.account_id === accFilter)
       && (!q || t.description.toLowerCase().includes(q.toLowerCase())));
     return (<>
       <h1>Lançamentos</h1>
       <p className="sub">Toque na categoria para trocar.</p>
       <div className="row" style={{ gap: 8 }}><MonthPick /><input type="search" placeholder="Buscar" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: 1, minWidth: 140 }} /></div>
       <div className="filters">
-        <button aria-pressed={accFilter === "all"} onClick={() => setAccFilter("all")}>Todas</button>
-        {accs.map((a) => <button key={a.id} aria-pressed={accFilter === a.id} onClick={() => setAccFilter(a.id)}>{accLabel(a.id)}</button>)}
+        <Scope />
+      </div>
+      <div className="filters">
+        {accs.filter((a) => scope === "all" || (scope === "card") === (a.type === "CREDIT")).length > 1 && <button aria-pressed={accFilter === "all"} onClick={() => setAccFilter("all")}>Todas as contas</button>}
+        {accs.filter((a) => scope === "all" || (scope === "card") === (a.type === "CREDIT")).length > 1 && accs.filter((a) => scope === "all" || (scope === "card") === (a.type === "CREDIT")).map((a) => <button key={a.id} aria-pressed={accFilter === a.id} onClick={() => setAccFilter(a.id)}>{accLabel(a.id)}</button>)}
       </div>
       {!rows.length && <div className="empty">Nenhum lançamento neste filtro.</div>}
       <ul className="list">{rows.map((t) => (
@@ -267,26 +294,31 @@ export default function FinanceApp() {
   }
 
   function Summary() {
-    const m = txs.filter((t) => t.date.startsWith(month) && catById[t.category_id ?? ""]?.kind !== "ignore");
+    const m = txs.filter((t) => t.date.startsWith(month) && catById[t.category_id ?? ""]?.kind !== "ignore" && inScope(t));
     const inc = m.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
-    const out = m.filter((t) => t.amount < 0).reduce((s, t) => s - t.amount, 0);
-    const card = m.filter((t) => accById[t.account_id]?.type === "CREDIT").reduce((s, t) => s - t.amount, 0);
-    const by: Record<string, number> = {};
-    m.filter((t) => t.amount < 0).forEach((t) => { const k = t.category_id ?? "none"; by[k] = (by[k] || 0) - t.amount; });
-    const arr = Object.entries(by).sort((a, b) => b[1] - a[1]);
-    const max = arr[0]?.[1] || 1;
+    const outs = m.filter((t) => t.amount < 0);
+    const bankOut = outs.filter((t) => !isCard(t)), cardOut = outs.filter(isCard);
+    const sum = (r: Tx[]) => r.reduce((s, t) => s - t.amount, 0);
+    const out = sum(outs);
     return (<>
       <div className="row"><h1 style={{ margin: 0 }}>Categorias de {monthName(month).split(" ")[0]}</h1><MonthPick /></div>
-      <div className="cards3" style={{ marginTop: 14 }}><div><span>Entrou</span><b>{brl(inc)}</b></div><div><span>Saiu</span><b>{brl(out)}</b></div><div><span>Gasto no cartão</span><b>{brl(card)}</b></div></div>
-      <p className="tag">Sobrou {brl(inc - out)} no mês.</p>
-      <p className="tag">Pagamento de fatura e transferências entre suas contas não entram na conta, para não contar o mesmo gasto duas vezes.</p>
-      <h2>Gastos por categoria</h2>
-      {!arr.length && <div className="empty">Sem gastos neste mês.</div>}
-      {arr.map(([k, v]) => { const c = catById[k]; return (
-        <div className="bar" key={k}>
-          <div className="row"><span>{c?.name ?? "Sem categoria"}</span><b style={{ whiteSpace: "nowrap" }}>{brl(v)} · {Math.round((v / out) * 100)}%</b></div>
-          <div className="t"><div className="f" style={{ width: `${(v / max) * 100}%`, background: c?.color ?? "#c3cad2" }} /></div>
-        </div>); })}
+      <div className="filters"><Scope /></div>
+      <div className="cards3">
+        <div><span>Entrou</span><b className="pos">{brl(inc)}</b></div>
+        {scope !== "card" && <div><span>Saiu da conta</span><b className="neg">{brl(sum(bankOut))}</b></div>}
+        {scope !== "bank" && <div><span>Gasto no cartão</span><b className="neg">{brl(sum(cardOut))}</b></div>}
+        {scope !== "all" && <div><span>Saldo</span><b>{brl(inc - out)}</b></div>}
+      </div>
+      <p className="tag">Pagamento de fatura, investimentos e transferências entre suas contas não entram na conta, para não contar o mesmo gasto duas vezes.</p>
+      {scope === "all" ? (
+        <div className="grid2" style={{ marginTop: 12 }}>
+          <section className="panel"><div className="row"><h2 style={{ margin: 0 }}>Conta corrente</h2><b>{brl(sum(bankOut))}</b></div><Breakdown rows={bankOut} total={sum(bankOut)} /></section>
+          <section className="panel"><div className="row"><h2 style={{ margin: 0 }}>Cartão de crédito</h2><b>{brl(sum(cardOut))}</b></div><Breakdown rows={cardOut} total={sum(cardOut)} /></section>
+        </div>
+      ) : (<>
+        <h2>Gastos por categoria</h2>
+        <Breakdown rows={outs} total={out} />
+      </>)}
     </>);
   }
 
@@ -294,7 +326,7 @@ export default function FinanceApp() {
     if (!items.length) return Inbox();
     const months: string[] = [];
     { const d = new Date(Number(month.slice(0, 4)), Number(month.slice(5)) - 1, 1); for (let i = 5; i >= 0; i--) { const x = new Date(d.getFullYear(), d.getMonth() - i, 1); months.push(`${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`); } }
-    const counts = (t: Tx) => catById[t.category_id ?? ""]?.kind !== "ignore";
+    const counts = (t: Tx) => catById[t.category_id ?? ""]?.kind !== "ignore" && inScope(t);
     const stats = months.map((m) => {
       const r = txs.filter((t) => t.date.startsWith(m) && counts(t));
       return { m, inc: r.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0), out: r.filter((t) => t.amount < 0).reduce((s, t) => s - t.amount, 0) };
@@ -311,15 +343,25 @@ export default function FinanceApp() {
     const short = (m: string) => monthName(m).split(" ")[0].slice(0, 3);
     return (<>
       <div className="row"><h1 style={{ margin: 0 }}>Resumo de {monthName(month).split(" ")[0]}</h1><MonthPick /></div>
-      <div className="grid2" style={{ marginTop: 14 }}>
+      <div className="filters"><Scope /></div>
+      <div className="grid2" style={{ marginTop: 6 }}>
         <section className="panel">
           <span className="tag">Sobrou no mês</span>
           <div className="big"><span className="key">{brl(cur.inc - cur.out)}</span></div>
           <div className="cards3">
             <div><span>Entrou</span><b className="pos">{brl(cur.inc)}</b></div>
             <div><span>Saiu</span><b className="neg">{brl(cur.out)}</b></div>
-            <div><span>vs. mês anterior</span><b>{delta === null ? "–" : `${delta > 0 ? "+" : ""}${delta}%`}</b></div>
+            <div><span>Gastos vs. mês anterior</span><b>{delta === null ? "–" : `${delta > 0 ? "+" : ""}${delta}%`}</b></div>
           </div>
+          {scope === "all" && (() => {
+            const mo = txs.filter((t) => t.date.startsWith(month) && t.amount < 0 && counts(t));
+            const b = mo.filter((t) => !isCard(t)).reduce((s, t) => s - t.amount, 0), c = mo.filter(isCard).reduce((s, t) => s - t.amount, 0);
+            const tot = b + c || 1;
+            return (<div style={{ marginTop: 12 }}>
+              <div className="split"><i style={{ width: `${(b / tot) * 100}%` }} className="bank" /><i style={{ width: `${(c / tot) * 100}%` }} className="cardc" /></div>
+              <div className="legend"><span><i className="bank" />Conta corrente {brl(b)}</span><span><i className="cardc" />Cartão {brl(c)}</span></div>
+            </div>);
+          })()}
           {inbox.length > 0 && (
             <div className="card row" style={{ margin: "12px 0 0" }}>
               <span><b>{inbox.length}</b> sem categoria{suggested.length ? `, ${suggested.length} com sugestão` : ""}</span>
