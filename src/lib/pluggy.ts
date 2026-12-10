@@ -8,8 +8,8 @@ async function apiKey(): Promise<string> {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      clientId: process.env.PLUGGY_CLIENT_ID,
-      clientSecret: process.env.PLUGGY_CLIENT_SECRET,
+      clientId: process.env.PLUGGY_CLIENT_ID?.trim(),
+      clientSecret: process.env.PLUGGY_CLIENT_SECRET?.trim(),
     }),
     cache: "no-store",
   });
