@@ -150,7 +150,7 @@ export default function FinanceApp() {
     if (!inbox.length) return (<>
       <h1>Tudo classificado</h1>
       <p className="sub">Nenhum lançamento esperando. {undoBtn}</p>
-      <div className="empty">Os lançamentos novos chegam do banco uma vez por dia. Você também pode tocar em &quot;Atualizar&quot; lá em cima.</div>
+      <div className="empty">Os lançamentos novos chegam do banco todo dia de manhã. Você também pode tocar em &quot;Atualizar&quot; lá em cima.</div>
     </>);
     const t = inbox[0];
     const opts = cats.filter((c) => c.kind === "ignore" || (t.amount < 0 ? c.kind === "expense" : c.kind === "income"));
