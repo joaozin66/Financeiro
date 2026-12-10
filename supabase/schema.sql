@@ -88,6 +88,7 @@ begin
     (new.id, 'Salário', '#146c43', 'income'),
     (new.id, 'Rendimentos', '#2a9d8f', 'income'),
     (new.id, 'Presentes', '#e91e63', 'expense'),
+    (new.id, 'Despesa com Pet', '#8e6c3a', 'expense'),
     (new.id, 'Outras receitas', '#4caf50', 'income'),
     (new.id, 'Investimentos', '#6c7a89', 'ignore'),
     (new.id, 'Pagamento de fatura', '#b0b8c1', 'ignore'),
