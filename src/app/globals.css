@@ -139,7 +139,7 @@ body{font-family:var(--b)}
 .tabs{background:var(--surface)}
 .tx{background:var(--surface);border:1px solid var(--line)}
 .acards button{background:var(--surface)}.acards button[aria-selected=true]{background:var(--accent-s);border-left-color:var(--accent)}
-.mpick{max-width:240px;width:auto;font-weight:600}
+.mpick{width:auto;min-width:230px;max-width:280px;font-weight:600;padding-right:28px}
 .late{display:grid;gap:8px;margin:10px 0}
 .late div{display:flex;justify-content:space-between;gap:12px;background:var(--neg-s);border-radius:12px;padding:10px 12px;font-size:14px}
 .late b{font-family:var(--m);white-space:nowrap}
