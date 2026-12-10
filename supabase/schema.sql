@@ -94,3 +94,8 @@ end $$;
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created after insert on auth.users
   for each row execute function public.seed_categories();
+
+-- Projetos novos do Supabase não liberam as tabelas para a API automaticamente.
+grant usage on schema public to authenticated, service_role;
+grant select, insert, update, delete on public.categories, public.items, public.accounts, public.transactions, public.rules to authenticated;
+grant all on public.categories, public.items, public.accounts, public.transactions, public.rules to service_role;
