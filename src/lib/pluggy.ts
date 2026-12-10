@@ -37,7 +37,7 @@ export async function createConnectToken(itemId?: string) {
 }
 
 type PItem = { id: string; status: string; connector?: { name: string } };
-type PAccount = { id: string; name: string; type: string; subtype?: string; number?: string; balance?: number; marketingName?: string };
+type PAccount = { id: string; name: string; type: string; subtype?: string; number?: string; balance?: number; marketingName?: string; creditData?: { balanceDueDate?: string | null } };
 type PTx = { id: string; date: string; description: string; amount: number; type: "DEBIT" | "CREDIT"; category?: string; status?: string };
 
 export async function getItem(itemId: string) {
@@ -120,7 +120,7 @@ export async function syncUser(db: SupabaseClient, userId: string) {
         accounts.results.map((a) => ({
           id: a.id, user_id: userId, item_id: item.id, name: a.marketingName || a.name,
           type: a.type, subtype: a.subtype ?? null, number: a.number ?? null,
-          balance: a.balance ?? null, updated_at: new Date().toISOString(),
+          balance: a.balance ?? null, pluggy_due_date: a.creditData?.balanceDueDate?.slice(0, 10) ?? null, updated_at: new Date().toISOString(),
         })),
       );
       if (e) throw e;

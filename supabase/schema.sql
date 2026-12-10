@@ -143,3 +143,6 @@ grant select, insert, update, delete on public.investments, public.investment_sn
 grant all on public.investments, public.investment_snapshots to service_role;
 -- Liga cada transferência à conta do outro lado (rode uma vez; já incluído no schema.sql)
 alter table public.transactions add column if not exists transfer_with text;
+-- Data de pagamento (vencimento) da fatura do cartão
+alter table public.accounts add column if not exists bill_due_day smallint check (bill_due_day between 1 and 31);
+alter table public.accounts add column if not exists pluggy_due_date date;

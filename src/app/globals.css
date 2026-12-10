@@ -87,3 +87,8 @@ kbd{font:600 11px/1 Manrope,sans-serif;color:var(--mut);border:1px solid var(--l
 @media(max-width:560px){.tabs{overflow-x:auto;justify-content:flex-start}.tabs button{flex:none;min-width:84px;padding:0 6px}}
 .acch{display:flex;justify-content:space-between;font-size:15px;margin:16px 0 0;font-weight:700}
 .xfer{color:var(--link);font-weight:700}
+
+.ledger { margin-top: 10px; }
+.ledger + .ledger { border-top: 1px solid var(--line, rgba(127,127,127,.25)); padding-top: 10px; }
+.due { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; font-size: .95rem; }
+.due input { width: 72px; }

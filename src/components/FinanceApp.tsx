@@ -8,10 +8,10 @@ import { ptCategory, suggestName } from "@/lib/suggest";
 const PluggyConnect = dynamic(() => import("react-pluggy-connect").then((m) => m.PluggyConnect), { ssr: false });
 
 type Cat = { id: string; name: string; color: string; kind: "expense" | "income" | "ignore" };
-type Acc = { id: string; name: string; type: string; number: string | null; balance: number | null };
+type Acc = { id: string; name: string; type: string; number: string | null; balance: number | null; bill_due_day: number | null; pluggy_due_date: string | null };
 type Tx = { id: string; account_id: string; date: string; description: string; amount: number; pluggy_category: string | null; category_id: string | null; auto: boolean; transfer_with: string | null };
 type Item = { id: string; connector_name: string | null; status: string | null; last_sync: string | null };
-type View = "home" | "inbox" | "list" | "sum" | "inv" | "set";
+type View = "home" | "inbox" | "list" | "acc" | "sum" | "inv" | "set";
 type Inv = { id: string; item_id: string; name: string; code: string | null; type: string | null; subtype: string | null; issuer: string | null; balance: number | null; amount_original: number | null; amount_profit: number | null; due_date: string | null; rate: number | null; rate_type: string | null; last_twelve_months_rate: number | null; status: string | null };
 type Snap = { day: string; total: number };
 const INV_TYPE: Record<string, string> = { FIXED_INCOME: "Renda fixa", EQUITY: "Ações", ETF: "ETFs", MUTUAL_FUND: "Fundos", SECURITY: "Previdência", COE: "COE", OTHER: "Outros" };
@@ -60,7 +60,7 @@ export default function FinanceApp() {
   const load = useCallback(async () => {
     const [c, a, i, r, iv, sn] = await Promise.all([
       sb.from("categories").select("id,name,color,kind").order("name"),
-      sb.from("accounts").select("id,name,type,number,balance").order("name"),
+      sb.from("accounts").select("id,name,type,number,balance,bill_due_day,pluggy_due_date").order("name"),
       sb.from("items").select("id,connector_name,status,last_sync").order("created_at"),
       sb.from("rules").select("pattern,category_id"),
       sb.from("investments").select("id,item_id,name,code,type,subtype,issuer,balance,amount_original,amount_profit,due_date,rate,rate_type,last_twelve_months_rate,status").order("balance", { ascending: false }),
@@ -438,6 +438,82 @@ export default function FinanceApp() {
     </>);
   }
 
+  async function saveDueDay(a: Acc, v: string) {
+    const n = v ? Math.min(31, Math.max(1, Number(v))) : null;
+    const { error } = await sb.from("accounts").update({ bill_due_day: n }).eq("id", a.id);
+    if (error) setMsg({ t: error.message, err: true });
+    else { setAccs((l) => l.map((x) => (x.id === a.id ? { ...x, bill_due_day: n } : x))); setMsg({ t: n ? `Pagamento da fatura ${a.name}: todo dia ${n}.` : "Data de pagamento removida." }); }
+  }
+
+  function Accounts() {
+    const start = `${month}-01`;
+    const nx = new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 1);
+    const end = `${nx.getFullYear()}-${String(nx.getMonth() + 1).padStart(2, "0")}-01`;
+    const tracked = start >= BALANCE_START;
+    const isXfer = (t: Tx) => catById[t.category_id ?? ""]?.kind === "ignore" || (t.transfer_with !== null && t.transfer_with !== undefined);
+    const sum = (l: Tx[]) => l.reduce((s, t) => s + t.amount, 0);
+    type Row = { name: string; opening: number; closing: number; inc: number; out: number; xin: number; xout: number; note?: React.ReactNode };
+    const rowOf = (a: Acc, signedNow: number): Row => {
+      const at = txs.filter((t) => t.account_id === a.id);
+      const mo = at.filter((t) => t.date >= start && t.date < end);
+      const closing = signedNow - sum(at.filter((t) => t.date >= end));
+      const opening = closing - sum(mo);
+      const nt = mo.filter((t) => !isXfer(t)), xt = mo.filter(isXfer);
+      return { name: a.name, opening, closing,
+        inc: sum(nt.filter((t) => t.amount > 0)), out: sum(nt.filter((t) => t.amount < 0)),
+        xin: sum(xt.filter((t) => t.amount > 0)), xout: sum(xt.filter((t) => t.amount < 0)) };
+    };
+    const banks = accs.filter((a) => a.type !== "CREDIT").map((a) => rowOf(a, Number(a.balance) || 0));
+    const cardAccs = accs.filter((a) => a.type === "CREDIT");
+    const cards = cardAccs.map((a) => rowOf(a, -Math.abs(Number(a.balance) || 0)));
+    // Investimentos: movimentos são as transferências marcadas como investimento nas outras contas (sinal invertido).
+    const invNow = invs.filter((v) => v.status !== "TOTAL_WITHDRAWAL").reduce((s, v) => s + (v.balance ?? 0), 0);
+    const invMoves = txs.filter((t) => t.transfer_with === "INVEST").map((t) => ({ ...t, amount: -t.amount }));
+    const invMo = invMoves.filter((t) => t.date >= start && t.date < end);
+    const invClosing = invNow - sum(invMoves.filter((t) => t.date >= end));
+    const inv: Row = { name: "Investimentos (todas as aplicações)", opening: invClosing - sum(invMo), closing: invClosing, inc: 0, out: 0,
+      xin: sum(invMo.filter((t) => t.amount > 0)), xout: sum(invMo.filter((t) => t.amount < 0)),
+      note: <>Rendimentos entram direto no saldo final, que vem do banco.</> };
+    const nextDue = (d: number) => { const t = new Date(); let x = new Date(t.getFullYear(), t.getMonth(), d); if (x < new Date(t.getFullYear(), t.getMonth(), t.getDate())) x = new Date(t.getFullYear(), t.getMonth() + 1, d); return x.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" }); };
+
+    const Table = (title: string, rows: Row[], extra?: (i: number) => React.ReactNode) => {
+      const tot = rows.reduce((s, r) => ({ o: s.o + r.opening, c: s.c + r.closing }), { o: 0, c: 0 });
+      return (<section className="panel">
+        <div className="row"><h2 style={{ margin: 0 }}>{title}</h2><b className={tot.c < 0 ? "neg" : ""}>{brl(tot.c)}</b></div>
+        {rows.map((r, i) => (<div key={r.name + i} className="ledger">
+          <div className="row"><b>{r.name}</b></div>
+          {tracked ? (<ul className="list">
+            <li><span className="d">Saldo inicial</span><span className="v">{brl(r.opening)}</span></li>
+            {(r.inc !== 0 || title !== "Investimentos") && <li><span className="d">Entradas</span><span className="v pos">{brl(r.inc)}</span></li>}
+            {(r.out !== 0 || title !== "Investimentos") && <li><span className="d">{title === "Cartão de crédito" ? "Compras e tarifas" : "Saídas"}</span><span className="v neg">{brl(r.out)}</span></li>}
+            <li><span className="d">Transferências recebidas{title === "Cartão de crédito" ? " (pagamento da fatura)" : title === "Investimentos" ? " (aplicações)" : ""}</span><span className="v pos">{brl(r.xin)}</span></li>
+            <li><span className="d">Transferências enviadas{title === "Investimentos" ? " (resgates)" : ""}</span><span className="v neg">{brl(r.xout)}</span></li>
+            <li><span className="d"><b>Saldo final</b></span><span className="v"><b className={r.closing < 0 ? "neg" : ""}>{brl(r.closing)}</b></span></li>
+          </ul>) : <div className="empty">Saldos controlados a partir de novembro/2026.</div>}
+          {r.note && <p className="tag">{r.note}</p>}
+          {extra?.(i)}
+        </div>))}
+      </section>);
+    };
+
+    return (<>
+      <div className="row"><h1 style={{ margin: 0 }}>Contas em {monthName(month).split(" ")[0]}</h1><MonthPick /></div>
+      <p className="sub">Cada transferência sai como valor negativo de uma conta e entra como positivo na outra. Ao pagar a fatura com a conta corrente, ela sai da conta e entra no cartão, zerando a fatura.</p>
+      <div className="grid2">
+        {Table("Conta corrente", banks)}
+        {cards.length > 0 && Table("Cartão de crédito", cards, (i) => {
+          const a = cardAccs[i];
+          return (<label className="due">Pagamento da fatura todo dia
+            <input type="number" min={1} max={31} inputMode="numeric" placeholder="—" defaultValue={a.bill_due_day ?? ""}
+              onBlur={(e) => { const v = e.target.value; if (String(a.bill_due_day ?? "") !== v) saveDueDay(a, v); }} />
+            <span className="tag">{a.bill_due_day ? `Próximo: ${nextDue(a.bill_due_day)}` : a.pluggy_due_date ? `Banco informa vencimento em ${day(a.pluggy_due_date)}` : "Informe o dia em que você paga a fatura"}</span>
+          </label>);
+        })}
+        {Table("Investimentos", [inv])}
+      </div>
+    </>);
+  }
+
   function Investments() {
     const gain = (v: Inv) => (v.amount_profit ? v.amount_profit : v.amount_original ? (v.balance ?? 0) - v.amount_original : null);
     const live = invs.filter((v) => v.status !== "TOTAL_WITHDRAWAL" && (v.balance ?? 0) > 0);
@@ -559,7 +635,7 @@ export default function FinanceApp() {
     </>);
   }
 
-  const tabs: [View, string][] = [["home", "Início"], ["inbox", "Classificar"], ["list", "Lançamentos"], ["sum", "Categorias"], ["inv", "Investimentos"], ["set", "Ajustes"]];
+  const tabs: [View, string][] = [["home", "Início"], ["inbox", "Classificar"], ["list", "Lançamentos"], ["acc", "Contas"], ["sum", "Categorias"], ["inv", "Investimentos"], ["set", "Ajustes"]];
 
   return (
     <>
@@ -571,7 +647,7 @@ export default function FinanceApp() {
         {msg && <p className={`msg${msg.err ? " err" : ""}`} role="status">{msg.t}</p>}
         <main>
           {loading ? <div className="empty">Carregando…</div>
-            : view === "home" ? Home() : view === "inbox" ? Inbox() : view === "list" ? List() : view === "sum" ? Summary() : view === "inv" ? Investments() : Settings()}
+            : view === "home" ? Home() : view === "inbox" ? Inbox() : view === "list" ? List() : view === "acc" ? Accounts() : view === "sum" ? Summary() : view === "inv" ? Investments() : Settings()}
         </main>
       </div>
       <nav className="tabs" role="tablist">
