@@ -11,7 +11,7 @@ type Cat = { id: string; name: string; color: string; kind: "expense" | "income"
 type Acc = { id: string; name: string; type: string; number: string | null; balance: number | null; bill_due_day: number | null; pluggy_due_date: string | null };
 type Tx = { id: string; account_id: string; date: string; description: string; amount: number; pluggy_category: string | null; category_id: string | null; auto: boolean; transfer_with: string | null };
 type Item = { id: string; connector_name: string | null; status: string | null; last_sync: string | null };
-type View = "home" | "inbox" | "list" | "acc" | "sum" | "inv" | "set";
+type View = "home" | "inbox" | "acc" | "sum" | "inv" | "set";
 type Inv = { id: string; item_id: string; name: string; code: string | null; type: string | null; subtype: string | null; issuer: string | null; balance: number | null; amount_original: number | null; amount_profit: number | null; due_date: string | null; rate: number | null; rate_type: string | null; last_twelve_months_rate: number | null; status: string | null };
 type Snap = { day: string; total: number };
 const INV_TYPE: Record<string, string> = { FIXED_INCOME: "Renda fixa", EQUITY: "Ações", ETF: "ETFs", MUTUAL_FUND: "Fundos", SECURITY: "Previdência", COE: "COE", OTHER: "Outros" };
@@ -350,36 +350,6 @@ export default function FinanceApp() {
     </select>);
   }
 
-  function List() {
-    const rows = txs.filter((t) => t.date.startsWith(month) && inScope(t) && (accFilter === "all" || t.account_id === accFilter)
-      && (!q || t.description.toLowerCase().includes(q.toLowerCase())));
-    return (<>
-      <h1>Lançamentos</h1>
-      <p className="sub">Toque na categoria para trocar.</p>
-      <div className="row" style={{ gap: 8 }}><MonthPick /><input type="search" placeholder="Buscar" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: 1, minWidth: 140 }} /></div>
-      <div className="filters">
-        <Scope />
-      </div>
-      <div className="filters">
-        {accs.filter((a) => scope === "all" || (scope === "card") === (a.type === "CREDIT")).length > 1 && <button aria-pressed={accFilter === "all"} onClick={() => setAccFilter("all")}>Todas as contas</button>}
-        {accs.filter((a) => scope === "all" || (scope === "card") === (a.type === "CREDIT")).length > 1 && accs.filter((a) => scope === "all" || (scope === "card") === (a.type === "CREDIT")).map((a) => <button key={a.id} aria-pressed={accFilter === a.id} onClick={() => setAccFilter(a.id)}>{accLabel(a.id)}</button>)}
-      </div>
-      {!rows.length && <div className="empty">Nenhum lançamento neste filtro.</div>}
-      <ul className="list">{rows.map((t) => (
-        <li key={t.id}>
-          <span className="d">{t.description}</span><span className={`v ${t.amount < 0 ? "neg" : "pos"}`}>{brl(t.amount)}</span>
-          <span className="tag">{day(t.date)} · {accLabel(t.account_id)}{isCarry(t) ? " · saldo em atraso transportado, não conta como gasto" : ""}{t.transfer_with !== null && t.transfer_with !== undefined ? <b className="xfer"> ↔ {t.transfer_with === "INVEST" ? "Investimentos" : t.transfer_with ? accLabel(t.transfer_with) || "outra conta" : "outra conta"}</b> : t.auto ? " · automático" : ""}</span><span />
-          <select aria-label={`Categoria de ${t.description}`} value={t.category_id ?? ""} onChange={(e) => setCategory(t.id, e.target.value)}>
-            <option value="">Sem categoria</option>
-            {([["A pagar (despesas)", "expense"], ["A receber (receitas)", "income"], ["Não conta no resumo", "ignore"]] as const).map(([label, k]) => (
-              <optgroup key={k} label={label}>{cats.filter((c) => c.kind === k).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</optgroup>))}
-          </select>
-          {isXferCat(t.category_id) && <XferTo t={t} value={t.transfer_with ?? ""} onPick={(v) => linkTransfer(t, v)} />}
-        </li>))}
-      </ul>
-    </>);
-  }
-
   function Summary() {
     const m = txs.filter((t) => t.date.startsWith(month) && catById[t.category_id ?? ""]?.kind !== "ignore" && !isCarry(t) && inScope(t));
     const inc = m.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
@@ -568,22 +538,37 @@ export default function FinanceApp() {
         <span className="tag">{card.bill_due_day ? `Próximo pagamento: ${nextDue(card.bill_due_day)}` : card.pluggy_due_date ? `Banco informa vencimento em ${day(card.pluggy_due_date)}` : "Informe o dia em que você paga a fatura"}</span>
       </label>)}
 
-      {!tracked ? <><div className="empty">Os saldos são controlados a partir de novembro/2026. Escolha novembro ou um mês depois.</div>{lateNote}</> : (<>
-        <div className="stmt" role="table" aria-label={`Extrato ${sel.name}`}>
-          <div className="sr sh" role="row"><span>Data</span><span>Descrição</span><span>Categoria</span><span className="n">Entrada</span><span className="n">Saída</span><span className="n">Saldo</span></div>
-          <div className="sr so" role="row"><span>{day(start)}</span><span>Saldo anterior</span><span /><span /><span /><span className={`n ${opening < 0 ? "neg" : ""}`}>{brl(opening)}</span></div>
-          {lateIn !== 0 && <div className="sr" role="row"><span /><span className="tag">dos quais {brl(lateIn)} em atraso de {mName(shiftMonth(month, -1))}</span></div>}
-          {show.length === 0 && <div className="sr" role="row"><span /><span className="tag">Nenhuma movimentação neste mês.</span></div>}
-          {mo.map((t) => { run += t.amount; if (isCarry(t)) return null; const c = catById[t.category_id ?? ""]; const xf = isXfer(t) || sel.id === "INVEST"; return (
-            <div className={`sr${xf ? " sx" : ""}`} role="row" key={t.id}>
-              <span>{day(t.date)}</span>
-              <span className="ds">{sel.id === "INVEST" ? (t.amount > 0 ? "Aplicação" : "Resgate") : t.description}</span>
-              <span className="st-cat">{xf ? <b className="xfer">↔ {other(t) || "Transferência"}</b> : c ? <><i className="dot" style={{ background: c.color }} />{c.name}</> : <span className="tag">A classificar</span>}</span>
-              <span className="n pos">{t.amount > 0 ? brl(t.amount) : ""}</span>
-              <span className="n neg">{t.amount < 0 ? brl(-t.amount) : ""}</span>
-              <span className={`n ${run < 0 ? "neg" : ""}`}>{brl(run)}</span>
-            </div>); })}
-        </div>
+      <div className="row" style={{ gap: 8, margin: "4px 0 10px" }}>
+        <input type="search" placeholder="Buscar lançamento" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
+      </div>
+      {!tracked && <p className="tag">Saldo controlado a partir de novembro/2026; aqui dá para ver e editar os lançamentos.</p>}
+      <div className="stmt" role="table" aria-label={`Extrato ${sel.name}`}>
+        <div className="sr sh" role="row"><span>Data</span><span>Descrição</span><span>Categoria (toque para trocar)</span><span className="n">Entrada</span><span className="n">Saída</span><span className="n">Saldo</span></div>
+        {tracked && <div className="sr so" role="row"><span>{day(start)}</span><span>Saldo anterior</span><span /><span /><span /><span className={`n ${opening < 0 ? "neg" : ""}`}>{brl(opening)}</span></div>}
+        {tracked && lateIn !== 0 && <div className="sr" role="row"><span /><span className="tag">dos quais {brl(lateIn)} em atraso de {mName(shiftMonth(month, -1))}</span></div>}
+        {show.length === 0 && <div className="sr" role="row"><span /><span className="tag">Nenhuma movimentação neste mês.</span></div>}
+        {mo.map((t) => {
+          run += t.amount;
+          if (isCarry(t) || (q && !t.description.toLowerCase().includes(q.toLowerCase()))) return null;
+          const xf = isXferCat(t.category_id) || sel.id === "INVEST";
+          return (
+          <div className={`sr${xf ? " sx" : ""}`} role="row" key={t.id}>
+            <span>{day(t.date)}</span>
+            <span className="ds" title={t.description}>{sel.id === "INVEST" ? `${t.amount > 0 ? "Aplicação" : "Resgate"} · ${t.description}` : t.description}</span>
+            <span className="st-cat">
+              <select aria-label={`Categoria de ${t.description}`} value={t.category_id ?? ""} onChange={(e) => setCategory(t.id, e.target.value)} className={t.category_id ? "" : "st-none"}>
+                <option value="">A classificar</option>
+                {([["A pagar (despesas)", "expense"], ["A receber (receitas)", "income"], ["Não conta no resumo", "ignore"]] as const).map(([label, k]) => (
+                  <optgroup key={k} label={label}>{cats.filter((c) => c.kind === k).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</optgroup>))}
+              </select>
+              {isXferCat(t.category_id) && sel.id !== "INVEST" && <XferTo t={t} value={t.transfer_with ?? ""} onPick={(v) => linkTransfer(t, v)} />}
+            </span>
+            <span className="n pos">{t.amount > 0 ? brl(t.amount) : ""}</span>
+            <span className="n neg">{t.amount < 0 ? brl(t.amount) : ""}</span>
+            <span className={`n ${run < 0 ? "neg" : ""}`}>{tracked ? brl(run) : ""}</span>
+          </div>); })}
+      </div>
+      {!tracked ? lateNote : (<>
         <div className="sfoot">
           <div><span>Saldo inicial</span><b className={opening < 0 ? "neg" : ""}>{brl(opening)}</b></div>
           <div><span>Entradas</span><b className="pos">{brl(inc)}</b></div>
@@ -717,7 +702,7 @@ export default function FinanceApp() {
     </>);
   }
 
-  const tabs: [View, string][] = [["home", "O mês"], ["inbox", "Classificar"], ["list", "Lançamentos"], ["acc", "Contas"], ["sum", "Categorias"], ["inv", "Investimentos"], ["set", "Ajustes"]];
+  const tabs: [View, string][] = [["home", "O mês"], ["inbox", "Classificar"], ["acc", "Contas e lançamentos"], ["sum", "Categorias"], ["inv", "Investimentos"], ["set", "Ajustes"]];
 
   return (
     <>
@@ -733,7 +718,7 @@ export default function FinanceApp() {
         {msg && <p className={`msg${msg.err ? " err" : ""}`} role="status">{msg.t}</p>}
         <main>
           {loading ? <div className="empty">Carregando…</div>
-            : view === "home" ? Home() : view === "inbox" ? Inbox() : view === "list" ? List() : view === "acc" ? Accounts() : view === "sum" ? Summary() : view === "inv" ? Investments() : Settings()}
+            : view === "home" ? Home() : view === "inbox" ? Inbox() : view === "acc" ? Accounts() : view === "sum" ? Summary() : view === "inv" ? Investments() : Settings()}
         </main>
       </div>
       <nav className="tabs" role="tablist">
