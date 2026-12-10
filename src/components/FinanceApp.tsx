@@ -587,7 +587,7 @@ export default function FinanceApp() {
         <div className="sfoot">
           <div><span>Saldo inicial</span><b className={opening < 0 ? "neg" : ""}>{brl(opening)}</b></div>
           <div><span>Entradas</span><b className="pos">{brl(inc)}</b></div>
-          <div><span>Saídas</span><b className="neg">{brl(-out)}</b></div>
+          <div><span>Saídas</span><b className="neg">{brl(out)}</b></div>
           <div><span>Saldo final</span><b className={closing < 0 ? "neg" : ""}>{brl(closing)}</b></div>
         </div>
         {lateNote}
