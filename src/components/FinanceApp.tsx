@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { createClient } from "@/lib/supabase/client";
 import { normalize } from "@/lib/text";
+import { ptCategory, suggestName } from "@/lib/suggest";
 
 const PluggyConnect = dynamic(() => import("react-pluggy-connect").then((m) => m.PluggyConnect), { ssr: false });
 
@@ -10,7 +11,8 @@ type Cat = { id: string; name: string; color: string; kind: "expense" | "income"
 type Acc = { id: string; name: string; type: string; number: string | null; balance: number | null };
 type Tx = { id: string; account_id: string; date: string; description: string; amount: number; pluggy_category: string | null; category_id: string | null; auto: boolean };
 type Item = { id: string; connector_name: string | null; status: string | null; last_sync: string | null };
-type View = "inbox" | "list" | "sum" | "set";
+type View = "home" | "inbox" | "list" | "sum" | "set";
+type Rule = { pattern: string; category_id: string };
 
 const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const day = (s: string) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d).toLocaleDateString("pt-BR", { day: "2-digit", month: "short" }); };
@@ -26,7 +28,8 @@ async function api(path: string, method: string, body?: unknown) {
 
 export default function FinanceApp() {
   const sb = useMemo(() => createClient(), []);
-  const [view, setView] = useState<View>("inbox");
+  const [view, setView] = useState<View>("home");
+  const [rules, setRules] = useState<Rule[]>([]);
   const [cats, setCats] = useState<Cat[]>([]);
   const [accs, setAccs] = useState<Acc[]>([]);
   const [txs, setTxs] = useState<Tx[]>([]);
@@ -45,10 +48,11 @@ export default function FinanceApp() {
 
   const load = useCallback(async () => {
     const since = new Date(); since.setMonth(since.getMonth() - 13);
-    const [c, a, i] = await Promise.all([
+    const [c, a, i, r] = await Promise.all([
       sb.from("categories").select("id,name,color,kind").order("name"),
       sb.from("accounts").select("id,name,type,number,balance").order("name"),
       sb.from("items").select("id,connector_name,status,last_sync").order("created_at"),
+      sb.from("rules").select("pattern,category_id"),
     ]);
     const all: Tx[] = [];
     for (let from = 0; ; from += 1000) {
@@ -62,23 +66,64 @@ export default function FinanceApp() {
     setCats((c.data as Cat[]) ?? []);
     setAccs((a.data as Acc[]) ?? []);
     setItems((i.data as Item[]) ?? []);
+    setRules((r.data as Rule[]) ?? []);
     setTxs(all);
     setLoading(false);
   }, [sb]);
 
   useEffect(() => { const t = setTimeout(load, 0); return () => clearTimeout(t); }, [load]);
 
+  useEffect(() => {
+    if (view !== "inbox") return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement;
+      if (el.closest("input,select,textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
+      const chips = document.querySelectorAll<HTMLButtonElement>(".chips button");
+      if (/^[1-9]$/.test(e.key)) chips[Number(e.key) - 1]?.click();
+      else if (e.key === "Enter" && !el.closest("button")) document.querySelector<HTMLButtonElement>(".chips button.sug")?.click();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [view]);
+
   const catById = useMemo(() => Object.fromEntries(cats.map((c) => [c.id, c])), [cats]);
   const accById = useMemo(() => Object.fromEntries(accs.map((a) => [a.id, a])), [accs]);
   const accLabel = (id: string) => { const a = accById[id]; if (!a) return ""; return a.type === "CREDIT" ? `Cartão ${a.name}` : a.name; };
   const inbox = txs.filter((t) => !t.category_id);
+  const ruleMap = useMemo(() => new Map(rules.map((r) => [r.pattern, r.category_id])), [rules]);
+  const catByName = useMemo(() => Object.fromEntries(cats.map((c) => [c.name, c])), [cats]);
+  const suggest = (t: Tx): Cat | undefined => {
+    const byRule = ruleMap.get(normalize(t.description));
+    if (byRule && catById[byRule]) return catById[byRule];
+    const name = suggestName(t.pluggy_category);
+    return name ? catByName[name] : undefined;
+  };
+  const suggested = inbox.map((t) => [t, suggest(t)] as const).filter((x): x is readonly [Tx, Cat] => !!x[1]);
+
+  async function acceptAll() {
+    if (!suggested.length) return;
+    setBusy(true);
+    const groups = new Map<string, string[]>();
+    suggested.forEach(([t, c]) => groups.set(c.id, [...(groups.get(c.id) ?? []), t.id]));
+    setTxs((p) => p.map((x) => { const c = suggested.find(([t]) => t.id === x.id)?.[1]; return c ? { ...x, category_id: c.id, auto: true } : x; }));
+    for (const [catId, ids] of groups) {
+      const { error } = await sb.from("transactions").update({ category_id: catId, auto: true }).in("id", ids);
+      if (error) { setMsg({ t: error.message, err: true }); break; }
+    }
+    setMsg({ t: `${suggested.length} lançamento(s) classificados pelas sugestões. Você pode revisar em Lançamentos.` });
+    setLast({ ids: suggested.map(([t]) => t.id), name: "sugestões" });
+    setBusy(false);
+  }
 
   async function categorize(t: Tx, cat: Cat) {
     let ids = [t.id];
     if (similar) {
       const key = normalize(t.description);
       ids = inbox.filter((x) => normalize(x.description) === key && Math.sign(x.amount) === Math.sign(t.amount)).map((x) => x.id);
-      if (key) await sb.from("rules").upsert({ pattern: key, category_id: cat.id });
+      if (key) {
+        setRules((p) => [...p.filter((r) => r.pattern !== key), { pattern: key, category_id: cat.id }]);
+        await sb.from("rules").upsert({ pattern: key, category_id: cat.id });
+      }
     }
     setTxs((p) => p.map((x) => (ids.includes(x.id) ? { ...x, category_id: cat.id, auto: false } : x)));
     setLast({ ids, name: cat.name });
@@ -153,21 +198,33 @@ export default function FinanceApp() {
       <div className="empty">Os lançamentos novos chegam do banco todo dia de manhã. Você também pode tocar em &quot;Atualizar&quot; lá em cima.</div>
     </>);
     const t = inbox[0];
-    const opts = cats.filter((c) => c.kind === "ignore" || (t.amount < 0 ? c.kind === "expense" : c.kind === "income"));
+    const sug = suggest(t);
+    const fits = (c: Cat) => c.kind === "ignore" || (t.amount < 0 ? c.kind === "expense" : c.kind === "income");
+    const opts = [...(sug ? [sug] : []), ...cats.filter((c) => fits(c) && c.id !== sug?.id)];
     return (<>
       <h1>Para que foi isso?</h1>
       <p className="sub">{inbox.length} lançamento{inbox.length > 1 ? "s" : ""} esperando categoria. {undoBtn}</p>
+      {suggested.length > 1 && (
+        <div className="card row">
+          <span><b>{suggested.length}</b> têm sugestão automática.</span>
+          <button className="btn" onClick={acceptAll} disabled={busy}>Aceitar todas as sugestões</button>
+        </div>)}
       <article className="tx" key={t.id}>
-        <span className="tag">{day(t.date)} · {accLabel(t.account_id)}{t.pluggy_category ? ` · banco diz: ${t.pluggy_category}` : ""}</span>
+        <span className="tag">{day(t.date)} · {accLabel(t.account_id)}{t.pluggy_category ? ` · banco diz: ${ptCategory(t.pluggy_category)}` : ""}</span>
         <div className="desc">{t.description}</div>
         <div className={`amt ${t.amount < 0 ? "neg" : "pos"}`}>{brl(t.amount)}</div>
         <div className="chips">
-          {opts.map((c) => (
-            <button key={c.id} onClick={() => categorize(t, c)}><span className="dot" style={{ background: c.color }} />{c.name}</button>
+          {opts.map((c, i) => (
+            <button key={c.id} className={c.id === sug?.id ? "sug" : ""} onClick={() => categorize(t, c)}>
+              <span className="dot" style={{ background: c.color }} />
+              <span className="grow">{c.name}{c.id === sug?.id && <small>Sugerido</small>}</span>
+              {i < 9 && <kbd>{i + 1}</kbd>}
+            </button>
           ))}
         </div>
         <label className="check"><input type="checkbox" checked={similar} onChange={(e) => setSimilar(e.target.checked)} />Usar a mesma categoria para lançamentos parecidos, agora e nos próximos</label>
       </article>
+      <p className="tag hide-touch">Atalhos: teclas 1 a 9 escolhem a categoria{sug ? ", Enter aceita a sugestão" : ""}.</p>
     </>);
   }
 
@@ -210,9 +267,9 @@ export default function FinanceApp() {
     const arr = Object.entries(by).sort((a, b) => b[1] - a[1]);
     const max = arr[0]?.[1] || 1;
     return (<>
-      <div className="row"><h1 style={{ margin: 0 }}>Sobrou em {monthName(month).split(" ")[0]}</h1><MonthPick /></div>
-      <div className="big" style={{ marginTop: 10 }}><span className="key">{brl(inc - out)}</span></div>
-      <div className="cards3"><div><span>Entrou</span><b>{brl(inc)}</b></div><div><span>Saiu</span><b>{brl(out)}</b></div><div><span>Gasto no cartão</span><b>{brl(card)}</b></div></div>
+      <div className="row"><h1 style={{ margin: 0 }}>Categorias de {monthName(month).split(" ")[0]}</h1><MonthPick /></div>
+      <div className="cards3" style={{ marginTop: 14 }}><div><span>Entrou</span><b>{brl(inc)}</b></div><div><span>Saiu</span><b>{brl(out)}</b></div><div><span>Gasto no cartão</span><b>{brl(card)}</b></div></div>
+      <p className="tag">Sobrou {brl(inc - out)} no mês.</p>
       <p className="tag">Pagamento de fatura e transferências entre suas contas não entram na conta, para não contar o mesmo gasto duas vezes.</p>
       <h2>Gastos por categoria</h2>
       {!arr.length && <div className="empty">Sem gastos neste mês.</div>}
@@ -221,6 +278,74 @@ export default function FinanceApp() {
           <div className="row"><span>{c?.name ?? "Sem categoria"}</span><b style={{ whiteSpace: "nowrap" }}>{brl(v)} · {Math.round((v / out) * 100)}%</b></div>
           <div className="t"><div className="f" style={{ width: `${(v / max) * 100}%`, background: c?.color ?? "#c3cad2" }} /></div>
         </div>); })}
+    </>);
+  }
+
+  function Home() {
+    if (!items.length) return Inbox();
+    const months: string[] = [];
+    { const d = new Date(Number(month.slice(0, 4)), Number(month.slice(5)) - 1, 1); for (let i = 5; i >= 0; i--) { const x = new Date(d.getFullYear(), d.getMonth() - i, 1); months.push(`${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`); } }
+    const counts = (t: Tx) => catById[t.category_id ?? ""]?.kind !== "ignore";
+    const stats = months.map((m) => {
+      const r = txs.filter((t) => t.date.startsWith(m) && counts(t));
+      return { m, inc: r.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0), out: r.filter((t) => t.amount < 0).reduce((s, t) => s - t.amount, 0) };
+    });
+    const cur = stats[5], prev = stats[4];
+    const maxV = Math.max(1, ...stats.flatMap((s) => [s.inc, s.out]));
+    const delta = prev.out ? Math.round(((cur.out - prev.out) / prev.out) * 100) : null;
+    const banks = accs.filter((a) => a.type !== "CREDIT");
+    const cards = accs.filter((a) => a.type === "CREDIT");
+    const total = banks.reduce((s, a) => s + (Number(a.balance) || 0), 0);
+    const by: Record<string, number> = {};
+    txs.filter((t) => t.date.startsWith(month) && t.amount < 0 && counts(t)).forEach((t) => { const k = t.category_id ?? "none"; by[k] = (by[k] || 0) - t.amount; });
+    const top = Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const short = (m: string) => monthName(m).split(" ")[0].slice(0, 3);
+    return (<>
+      <div className="row"><h1 style={{ margin: 0 }}>Resumo de {monthName(month).split(" ")[0]}</h1><MonthPick /></div>
+      <div className="grid2" style={{ marginTop: 14 }}>
+        <section className="panel">
+          <span className="tag">Sobrou no mês</span>
+          <div className="big"><span className="key">{brl(cur.inc - cur.out)}</span></div>
+          <div className="cards3">
+            <div><span>Entrou</span><b className="pos">{brl(cur.inc)}</b></div>
+            <div><span>Saiu</span><b className="neg">{brl(cur.out)}</b></div>
+            <div><span>vs. mês anterior</span><b>{delta === null ? "–" : `${delta > 0 ? "+" : ""}${delta}%`}</b></div>
+          </div>
+          {inbox.length > 0 && (
+            <div className="card row" style={{ margin: "12px 0 0" }}>
+              <span><b>{inbox.length}</b> sem categoria{suggested.length ? `, ${suggested.length} com sugestão` : ""}</span>
+              <button className="btn" onClick={() => setView("inbox")}>Classificar</button>
+            </div>)}
+        </section>
+        <section className="panel">
+          <span className="tag">Últimos 6 meses</span>
+          <div className="chart" role="img" aria-label="Entradas e saídas dos últimos 6 meses">
+            {stats.map((s) => (
+              <div className="col" key={s.m} title={`${monthName(s.m)}: entrou ${brl(s.inc)}, saiu ${brl(s.out)}`}>
+                <div className="bars"><i className="in" style={{ height: `${(s.inc / maxV) * 100}%` }} /><i className="out" style={{ height: `${(s.out / maxV) * 100}%` }} /></div>
+                <span className={s.m === month ? "now" : ""}>{short(s.m)}</span>
+              </div>))}
+          </div>
+          <div className="legend"><span><i className="in" />Entrou</span><span><i className="out" />Saiu</span></div>
+        </section>
+        <section className="panel">
+          <div className="row"><span className="tag">Saldo nas contas</span><b>{brl(total)}</b></div>
+          <ul className="list">{banks.map((a) => <li key={a.id}><span className="d">{a.name}</span><span className="v">{brl(Number(a.balance) || 0)}</span></li>)}</ul>
+          {cards.length > 0 && <>
+            <span className="tag">Cartões (fatura atual)</span>
+            <ul className="list">{cards.map((a) => <li key={a.id}><span className="d">{a.name}</span><span className="v neg">{brl(Math.abs(Number(a.balance) || 0))}</span></li>)}</ul>
+          </>}
+        </section>
+        <section className="panel">
+          <div className="row"><span className="tag">Onde mais gastou</span><button className="link" onClick={() => setView("sum")}>Ver tudo</button></div>
+          {!top.length && <div className="empty">Sem gastos neste mês.</div>}
+          {top.map(([k, v]) => { const c = catById[k]; return (
+            <div className="bar" key={k}>
+              <div className="row"><span>{c?.name ?? "Sem categoria"}</span><b style={{ whiteSpace: "nowrap" }}>{brl(v)}</b></div>
+              <div className="t"><div className="f" style={{ width: `${(v / top[0][1]) * 100}%`, background: c?.color ?? "#c3cad2" }} /></div>
+            </div>); })}
+        </section>
+      </div>
     </>);
   }
 
@@ -266,11 +391,11 @@ export default function FinanceApp() {
     </>);
   }
 
-  const tabs: [View, string][] = [["inbox", "Classificar"], ["list", "Lançamentos"], ["sum", "Resumo"], ["set", "Ajustes"]];
+  const tabs: [View, string][] = [["home", "Início"], ["inbox", "Classificar"], ["list", "Lançamentos"], ["sum", "Categorias"], ["set", "Ajustes"]];
 
   return (
     <>
-      <div className="app">
+      <div className={`app${view === "inbox" ? "" : " wide"}`}>
         <div className="top">
           <span className="sync">{lastSync ? <><i />Atualizado {new Date(lastSync).toLocaleString("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</> : "Sem banco conectado"}</span>
           {items.length > 0 && <button className="link" onClick={syncNow} disabled={busy}>{busy ? "Atualizando…" : "Atualizar"}</button>}
@@ -278,7 +403,7 @@ export default function FinanceApp() {
         {msg && <p className={`msg${msg.err ? " err" : ""}`} role="status">{msg.t}</p>}
         <main>
           {loading ? <div className="empty">Carregando…</div>
-            : view === "inbox" ? Inbox() : view === "list" ? List() : view === "sum" ? Summary() : Settings()}
+            : view === "home" ? Home() : view === "inbox" ? Inbox() : view === "list" ? List() : view === "sum" ? Summary() : Settings()}
         </main>
       </div>
       <nav className="tabs" role="tablist">
