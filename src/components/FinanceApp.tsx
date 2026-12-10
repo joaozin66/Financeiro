@@ -44,6 +44,7 @@ export default function FinanceApp() {
   const [last, setLast] = useState<{ ids: string[]; name: string } | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [manualId, setManualId] = useState("");
+  const [pick, setPick] = useState("");
   const [newCat, setNewCat] = useState({ name: "", kind: "expense" as Cat["kind"], color: "#2e6f8e" });
 
   const load = useCallback(async () => {
@@ -78,9 +79,7 @@ export default function FinanceApp() {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
       if (el.closest("input,select,textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
-      const chips = document.querySelectorAll<HTMLButtonElement>(".chips button");
-      if (/^[1-9]$/.test(e.key)) chips[Number(e.key) - 1]?.click();
-      else if (e.key === "Enter" && !el.closest("button")) document.querySelector<HTMLButtonElement>(".chips button.sug")?.click();
+      if (e.key === "Enter" && !el.closest("button")) document.querySelector<HTMLButtonElement>(".sugbtn")?.click();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -199,8 +198,10 @@ export default function FinanceApp() {
     </>);
     const t = inbox[0];
     const sug = suggest(t);
-    const fits = (c: Cat) => c.kind === "ignore" || (t.amount < 0 ? c.kind === "expense" : c.kind === "income");
-    const opts = [...(sug ? [sug] : []), ...cats.filter((c) => fits(c) && c.id !== sug?.id)];
+    const pay: [string, Cat[]] = ["A pagar (despesas)", cats.filter((c) => c.kind === "expense")];
+    const rec: [string, Cat[]] = ["A receber (receitas)", cats.filter((c) => c.kind === "income")];
+    const ign: [string, Cat[]] = ["Não conta no resumo", cats.filter((c) => c.kind === "ignore")];
+    const groups = t.amount < 0 ? [pay, rec, ign] : [rec, pay, ign];
     return (<>
       <h1>Para que foi isso?</h1>
       <p className="sub">{inbox.length} lançamento{inbox.length > 1 ? "s" : ""} esperando categoria. {undoBtn}</p>
@@ -213,18 +214,25 @@ export default function FinanceApp() {
         <span className="tag">{day(t.date)} · {accLabel(t.account_id)}{t.pluggy_category ? ` · banco diz: ${ptCategory(t.pluggy_category)}` : ""}</span>
         <div className="desc">{t.description}</div>
         <div className={`amt ${t.amount < 0 ? "neg" : "pos"}`}>{brl(t.amount)}</div>
-        <div className="chips">
-          {opts.map((c, i) => (
-            <button key={c.id} className={c.id === sug?.id ? "sug" : ""} onClick={() => categorize(t, c)}>
-              <span className="dot" style={{ background: c.color }} />
-              <span className="grow">{c.name}{c.id === sug?.id && <small>Sugerido</small>}</span>
-              {i < 9 && <kbd>{i + 1}</kbd>}
-            </button>
-          ))}
-        </div>
+        {sug && (
+          <button className="sugbtn" onClick={() => categorize(t, sug)}>
+            <span className="dot" style={{ background: sug.color }} />
+            <span className="grow">{sug.name}<small>Sugerido · toque para aceitar</small></span>
+            <span aria-hidden>✓</span>
+          </button>)}
+        <form className="pick" onSubmit={(e) => { e.preventDefault(); const c = catById[pick]; if (c) { categorize(t, c); setPick(""); } }}>
+          <select aria-label="Escolher categoria" value={pick} onChange={(e) => setPick(e.target.value)}>
+            <option value="">{sug ? "Ou escolha outra categoria…" : "Escolha a categoria…"}</option>
+            {groups.map(([label, list]) => list.length > 0 && (
+              <optgroup key={label} label={label}>
+                {list.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </optgroup>))}
+          </select>
+          <button className="btn" disabled={!pick}>Confirmar</button>
+        </form>
         <label className="check"><input type="checkbox" checked={similar} onChange={(e) => setSimilar(e.target.checked)} />Usar a mesma categoria para lançamentos parecidos, agora e nos próximos</label>
       </article>
-      <p className="tag hide-touch">Atalhos: teclas 1 a 9 escolhem a categoria{sug ? ", Enter aceita a sugestão" : ""}.</p>
+      {sug && <p className="tag hide-touch">Atalho: Enter aceita a sugestão.</p>}
     </>);
   }
 
@@ -250,7 +258,8 @@ export default function FinanceApp() {
           <span className="tag">{day(t.date)} · {accLabel(t.account_id)}{t.auto ? " · automático" : ""}</span><span />
           <select aria-label={`Categoria de ${t.description}`} value={t.category_id ?? ""} onChange={(e) => setCategory(t.id, e.target.value)}>
             <option value="">Sem categoria</option>
-            {cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            {([["A pagar (despesas)", "expense"], ["A receber (receitas)", "income"], ["Não conta no resumo", "ignore"]] as const).map(([label, k]) => (
+              <optgroup key={k} label={label}>{cats.filter((c) => c.kind === k).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</optgroup>))}
           </select>
         </li>))}
       </ul>

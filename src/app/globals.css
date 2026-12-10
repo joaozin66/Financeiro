@@ -70,3 +70,8 @@ kbd{font:600 11px/1 Manrope,sans-serif;color:var(--mut);border:1px solid var(--l
 .legend span{display:flex;gap:6px;align-items:center}.legend i{width:10px;height:10px;border-radius:3px}
 @media(hover:none){.hide-touch,kbd{display:none}}
 @media(max-width:420px){.tabs button{font-size:12px}}
+.sugbtn{width:100%;margin-top:16px;min-height:56px;display:flex;gap:10px;align-items:center;text-align:left;padding:10px 14px;border-radius:12px;border:2px solid var(--ink);background:var(--bg);color:var(--ink);font-weight:700;font-size:16px;cursor:pointer}
+.sugbtn .grow{flex:1;display:flex;flex-direction:column;line-height:1.25}
+.sugbtn small{font-size:12px;font-weight:700;color:var(--link)}
+.pick{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+.pick select{flex:1;min-width:200px}
