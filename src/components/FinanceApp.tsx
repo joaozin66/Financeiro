@@ -11,7 +11,13 @@ type Cat = { id: string; name: string; color: string; kind: "expense" | "income"
 type Acc = { id: string; name: string; type: string; number: string | null; balance: number | null };
 type Tx = { id: string; account_id: string; date: string; description: string; amount: number; pluggy_category: string | null; category_id: string | null; auto: boolean };
 type Item = { id: string; connector_name: string | null; status: string | null; last_sync: string | null };
-type View = "home" | "inbox" | "list" | "sum" | "set";
+type View = "home" | "inbox" | "list" | "sum" | "inv" | "set";
+type Inv = { id: string; item_id: string; name: string; code: string | null; type: string | null; subtype: string | null; issuer: string | null; balance: number | null; amount_original: number | null; amount_profit: number | null; due_date: string | null; rate: number | null; rate_type: string | null; last_twelve_months_rate: number | null; status: string | null };
+type Snap = { day: string; total: number };
+const INV_TYPE: Record<string, string> = { FIXED_INCOME: "Renda fixa", EQUITY: "Ações", ETF: "ETFs", MUTUAL_FUND: "Fundos", SECURITY: "Previdência", COE: "COE", OTHER: "Outros" };
+const INV_SUB: Record<string, string> = { TREASURY: "Tesouro Direto", CDB: "CDB", LCI: "LCI", LCA: "LCA", LC: "LC", CRI: "CRI", CRA: "CRA", DEBENTURES: "Debêntures", CORPORATE_DEBT: "Crédito privado", STOCK: "Ação", REAL_ESTATE_FUND: "FII", BDR: "BDR", PENSION: "Previdência", INVESTMENT_FUND: "Fundo", MULTIMARKET_FUND: "Multimercado", FIXED_INCOME_FUND: "Fundo de renda fixa", STOCK_FUND: "Fundo de ações", EXCHANGE_FUND: "Fundo cambial", OFFSHORE_FUND: "Fundo exterior", ETF: "ETF", COE: "COE", PGBL: "PGBL", VGBL: "VGBL" };
+const INV_COLOR: Record<string, string> = { FIXED_INCOME: "#2e6f8e", EQUITY: "#c2185b", ETF: "#7a5195", MUTUAL_FUND: "#ffa600", SECURITY: "#1f9e89", COE: "#ef5675", OTHER: "#9aa6b2" };
+const pct = (v: number | null) => (v === null || v === undefined ? "–" : `${(Math.abs(v) < 1 && v !== 0 ? v * 100 : v).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%`);
 type Rule = { pattern: string; category_id: string };
 
 const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -30,6 +36,9 @@ export default function FinanceApp() {
   const sb = useMemo(() => createClient(), []);
   const [view, setView] = useState<View>("home");
   const [rules, setRules] = useState<Rule[]>([]);
+  const [invs, setInvs] = useState<Inv[]>([]);
+  const [snaps, setSnaps] = useState<Snap[]>([]);
+  const [invGroup, setInvGroup] = useState<"type" | "bank">("type");
   const [cats, setCats] = useState<Cat[]>([]);
   const [accs, setAccs] = useState<Acc[]>([]);
   const [txs, setTxs] = useState<Tx[]>([]);
@@ -50,11 +59,13 @@ export default function FinanceApp() {
 
   const load = useCallback(async () => {
     const since = new Date(); since.setMonth(since.getMonth() - 13);
-    const [c, a, i, r] = await Promise.all([
+    const [c, a, i, r, iv, sn] = await Promise.all([
       sb.from("categories").select("id,name,color,kind").order("name"),
       sb.from("accounts").select("id,name,type,number,balance").order("name"),
       sb.from("items").select("id,connector_name,status,last_sync").order("created_at"),
       sb.from("rules").select("pattern,category_id"),
+      sb.from("investments").select("id,item_id,name,code,type,subtype,issuer,balance,amount_original,amount_profit,due_date,rate,rate_type,last_twelve_months_rate,status").order("balance", { ascending: false }),
+      sb.from("investment_snapshots").select("day,total").order("day").limit(400),
     ]);
     const all: Tx[] = [];
     for (let from = 0; ; from += 1000) {
@@ -69,6 +80,8 @@ export default function FinanceApp() {
     setAccs((a.data as Acc[]) ?? []);
     setItems((i.data as Item[]) ?? []);
     setRules((r.data as Rule[]) ?? []);
+    setInvs(((iv.data as Inv[]) ?? []).map((x) => ({ ...x, balance: x.balance === null ? null : Number(x.balance), amount_original: x.amount_original === null ? null : Number(x.amount_original), amount_profit: x.amount_profit === null ? null : Number(x.amount_profit) })));
+    setSnaps(((sn.data as Snap[]) ?? []).map((x) => ({ ...x, total: Number(x.total) })));
     setTxs(all);
     setLoading(false);
   }, [sb]);
@@ -400,6 +413,74 @@ export default function FinanceApp() {
     </>);
   }
 
+  function Investments() {
+    const live = invs.filter((v) => v.status !== "TOTAL_WITHDRAWAL" && (v.balance ?? 0) > 0);
+    const total = live.reduce((s, v) => s + (v.balance ?? 0), 0);
+    const profit = live.reduce((s, v) => s + (v.amount_profit ?? 0), 0);
+    const original = live.reduce((s, v) => s + (v.amount_original ?? 0), 0);
+    const bank = (id: string) => items.find((i) => i.id === id)?.connector_name ?? "Banco";
+    const keyOf = (v: Inv) => (invGroup === "type" ? v.type ?? "OTHER" : bank(v.item_id));
+    const groups = new Map<string, Inv[]>();
+    live.forEach((v) => groups.set(keyOf(v), [...(groups.get(keyOf(v)) ?? []), v]));
+    const arr = [...groups.entries()].map(([k, l]) => [k, l, l.reduce((s, v) => s + (v.balance ?? 0), 0)] as const).sort((a, b) => b[2] - a[2]);
+    const palette = ["#2e6f8e", "#c2185b", "#ffa600", "#1f9e89", "#7a5195", "#ef5675", "#9aa6b2"];
+    const color = (k: string, i: number) => (invGroup === "type" ? INV_COLOR[k] ?? "#9aa6b2" : palette[i % palette.length]);
+    const label = (k: string) => (invGroup === "type" ? INV_TYPE[k] ?? k : k);
+    const snapMax = Math.max(1, ...snaps.map((x) => x.total)), snapMin = Math.min(...snaps.map((x) => x.total), snapMax);
+    if (!invs.length) return (<>
+      <h1>Investimentos</h1>
+      <p className="sub">Nenhum investimento encontrado ainda. Toque em <b>Atualizar</b> lá em cima para buscar os investimentos das contas conectadas.</p>
+    </>);
+    return (<>
+      <h1>Investimentos</h1>
+      <div className="grid2" style={{ marginTop: 10 }}>
+        <section className="panel">
+          <span className="tag">Total investido</span>
+          <div className="big"><span className="key">{brl(total)}</span></div>
+          <div className="cards3">
+            <div><span>Valor aplicado</span><b>{original ? brl(original) : "–"}</b></div>
+            <div><span>Rendimento</span><b className={profit >= 0 ? "pos" : "neg"}>{brl(profit)}</b></div>
+            <div><span>Rentabilidade</span><b>{original ? `${((profit / original) * 100).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%` : "–"}</b></div>
+          </div>
+        </section>
+        <section className="panel">
+          <div className="row"><span className="tag">Distribuição</span>
+            <div className="seg"><button aria-pressed={invGroup === "type"} onClick={() => setInvGroup("type")}>Por tipo</button><button aria-pressed={invGroup === "bank"} onClick={() => setInvGroup("bank")}>Por banco</button></div>
+          </div>
+          <div className="split" style={{ height: 16, marginTop: 12 }}>{arr.map(([k, , v], i) => <i key={k} style={{ width: `${(v / (total || 1)) * 100}%`, background: color(k, i) }} />)}</div>
+          {arr.map(([k, , v], i) => (
+            <div className="row alloc" key={k}><span><span className="dot" style={{ background: color(k, i), marginRight: 8 }} />{label(k)}</span><b>{brl(v)} · {Math.round((v / (total || 1)) * 100)}%</b></div>))}
+        </section>
+      </div>
+      {snaps.length > 1 && (
+        <section className="panel" style={{ marginTop: 16 }}>
+          <span className="tag">Evolução do patrimônio investido</span>
+          <div className="chart" style={{ gridTemplateColumns: `repeat(${Math.min(snaps.length, 30)},minmax(0,1fr))`, height: 140 }}>
+            {snaps.slice(-30).map((x) => (
+              <div className="col" key={x.day} title={`${day(x.day)}: ${brl(x.total)}`}>
+                <div className="bars"><i className="in" style={{ width: "70%", height: `${15 + ((x.total - snapMin) / (snapMax - snapMin || 1)) * 85}%` }} /></div>
+              </div>))}
+          </div>
+          <p className="tag">Um ponto por dia em que o app buscou os dados.</p>
+        </section>)}
+      {arr.map(([k, list, v], i) => (
+        <section key={k} style={{ marginTop: 20 }}>
+          <div className="row"><h2 style={{ margin: 0 }}><span className="dot" style={{ background: color(k, i), marginRight: 8 }} />{label(k)}</h2><b>{brl(v)}</b></div>
+          <ul className="list invlist">{list.map((x) => (
+            <li key={x.id}>
+              <span className="d">{x.name}</span><span className="v">{brl(x.balance ?? 0)}</span>
+              <span className="tag">
+                {[x.subtype ? INV_SUB[x.subtype] ?? x.subtype : null, invGroup === "type" ? bank(x.item_id) : INV_TYPE[x.type ?? ""] ?? null, x.issuer, x.due_date ? `vence ${new Date(x.due_date + "T12:00").toLocaleDateString("pt-BR")}` : null, x.rate ? `${pct(x.rate)}${x.rate_type ? " " + x.rate_type : ""}` : null].filter(Boolean).join(" · ")}
+              </span>
+              <span className={`tag ${(x.amount_profit ?? 0) >= 0 ? "pos" : "neg"}`} style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                {x.amount_profit !== null ? `${x.amount_profit >= 0 ? "+" : ""}${brl(x.amount_profit)}` : ""}{x.last_twelve_months_rate !== null ? ` · 12m ${pct(x.last_twelve_months_rate)}` : ""}
+              </span>
+            </li>))}
+          </ul>
+        </section>))}
+    </>);
+  }
+
   function Settings() {
     return (<>
       <h1>Ajustes</h1>
@@ -442,7 +523,7 @@ export default function FinanceApp() {
     </>);
   }
 
-  const tabs: [View, string][] = [["home", "Início"], ["inbox", "Classificar"], ["list", "Lançamentos"], ["sum", "Categorias"], ["set", "Ajustes"]];
+  const tabs: [View, string][] = [["home", "Início"], ["inbox", "Classificar"], ["list", "Lançamentos"], ["sum", "Categorias"], ["inv", "Investimentos"], ["set", "Ajustes"]];
 
   return (
     <>
@@ -454,7 +535,7 @@ export default function FinanceApp() {
         {msg && <p className={`msg${msg.err ? " err" : ""}`} role="status">{msg.t}</p>}
         <main>
           {loading ? <div className="empty">Carregando…</div>
-            : view === "home" ? Home() : view === "inbox" ? Inbox() : view === "list" ? List() : view === "sum" ? Summary() : Settings()}
+            : view === "home" ? Home() : view === "inbox" ? Inbox() : view === "list" ? List() : view === "sum" ? Summary() : view === "inv" ? Investments() : Settings()}
         </main>
       </div>
       <nav className="tabs" role="tablist">

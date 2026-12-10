@@ -82,3 +82,6 @@ kbd{font:600 11px/1 Manrope,sans-serif;color:var(--mut);border:1px solid var(--l
 .split{display:flex;height:12px;border-radius:6px;overflow:hidden;background:var(--line)}
 .split i{display:block;height:100%}
 .bank{background:#2e6f8e}.cardc{background:#c2185b}
+.alloc{font-size:15px;padding:8px 0;border-bottom:1px solid var(--line)}
+.invlist li{gap:2px 12px}
+@media(max-width:560px){.tabs{overflow-x:auto;justify-content:flex-start}.tabs button{flex:none;min-width:84px;padding:0 6px}}

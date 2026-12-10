@@ -57,6 +57,46 @@ async function allTransactions(key: string, accountId: string, dateFrom: string)
 
 const isoDay = (d: Date) => d.toISOString().slice(0, 10);
 
+type PInv = {
+  id: string; name: string; code?: string; type?: string; subtype?: string; issuer?: string; status?: string;
+  balance?: number; amountOriginal?: number; amountProfit?: number; dueDate?: string; rate?: number; rateType?: string;
+  lastMonthRate?: number; lastTwelveMonthsRate?: number; annualRate?: number;
+};
+
+async function syncInvestments(db: SupabaseClient, key: string, userId: string, itemId: string) {
+  const all: PInv[] = [];
+  let q: string | null = `?itemId=${encodeURIComponent(itemId)}`;
+  for (let i = 0; q && i < 20; i++) {
+    const res = await fetch(`${BASE}/v2/investments${q}`, { headers: { "X-API-KEY": key }, cache: "no-store" });
+    if (!res.ok) return; // conexão sem investimentos ou produto indisponível
+    const page: { results: PInv[]; next: string | null } = await res.json();
+    all.push(...page.results);
+    q = page.next;
+  }
+  const n = (v: unknown) => (typeof v === "number" && isFinite(v) ? v : null);
+  const rows = all.map((v) => ({
+    id: v.id, user_id: userId, item_id: itemId, name: v.name, code: v.code ?? null, type: v.type ?? null,
+    subtype: v.subtype ?? null, issuer: v.issuer ?? null, balance: n(v.balance), amount_original: n(v.amountOriginal),
+    amount_profit: n(v.amountProfit), due_date: v.dueDate ? v.dueDate.slice(0, 10) : null, rate: n(v.rate),
+    rate_type: v.rateType ?? null, last_month_rate: n(v.lastMonthRate), last_twelve_months_rate: n(v.lastTwelveMonthsRate),
+    annual_rate: n(v.annualRate), status: v.status ?? null, updated_at: new Date().toISOString(),
+  }));
+  if (rows.length) {
+    const { error } = await db.from("investments").upsert(rows);
+    if (error) throw error;
+  }
+  const ids = rows.map((r) => r.id);
+  let del = db.from("investments").delete().eq("item_id", itemId).eq("user_id", userId);
+  if (ids.length) del = del.not("id", "in", `(${ids.map((i) => `"${i}"`).join(",")})`);
+  await del;
+}
+
+async function snapshotInvestments(db: SupabaseClient, userId: string) {
+  const { data } = await db.from("investments").select("balance,status").eq("user_id", userId);
+  const total = (data ?? []).filter((r) => r.status !== "TOTAL_WITHDRAWAL").reduce((s, r) => s + (Number(r.balance) || 0), 0);
+  await db.from("investment_snapshots").upsert({ user_id: userId, day: isoDay(new Date()), total });
+}
+
 /** Busca contas e lançamentos de todas as conexões de um usuário e grava no banco. */
 export async function syncUser(db: SupabaseClient, userId: string) {
   const key = await apiKey();
@@ -111,9 +151,12 @@ export async function syncUser(db: SupabaseClient, userId: string) {
       }
     }
 
+    await syncInvestments(db, key, userId, item.id);
+
     await db.from("items").update({
       status: info.status, connector_name: info.connector?.name ?? null, last_sync: new Date().toISOString(),
     }).eq("id", item.id);
   }
+  await snapshotInvestments(db, userId);
   return { added };
 }
