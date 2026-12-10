@@ -42,6 +42,8 @@ Nenhuma senha ou chave vai no código. Elas ficam só nas configurações da Ver
 4. Clique **Deploy**. Anote o endereço (ex.: `https://financeiro-xxx.vercel.app`).
 5. No Supabase, em **Authentication → URL Configuration**, coloque esse endereço em *Site URL*.
 
+> Sempre que mudar uma variável na Vercel, publique de novo (Deployments → ⋯ → Redeploy) para ela valer.
+
 ### 4. Usar
 1. Abra o endereço, crie sua conta e confirme o email.
 2. Em **Ajustes → Conectar banco**, procure **MeuPluggy** na lista e autorize com a mesma conta do meu.pluggy.ai. Os últimos 12 meses são importados.
