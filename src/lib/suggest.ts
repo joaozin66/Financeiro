@@ -2,10 +2,10 @@
 const MAP: [RegExp, string][] = [
   [/credit card payment/, "Pagamento de fatura"],
   [/same person transfer/, "Transferência entre contas"],
+  [/tax/, "Impostos e taxas"],
   [/proceeds|dividend|interest(s)? (earned|received)|yield/, "Rendimentos"],
   [/fixed income|variable income|investment|mutual fund|pension|savings/, "Investimentos"],
   [/interests charged|late payment|overdraft|bank fee|fees|loan/, "Juros e tarifas"],
-  [/tax/, "Impostos e taxas"],
   [/salary|payroll/, "Salário"],
   [/income|retirement|refund|cashback/, "Outras receitas"],
   [/grocer|supermarket/, "Mercado"],
