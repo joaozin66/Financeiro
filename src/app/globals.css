@@ -85,3 +85,5 @@ kbd{font:600 11px/1 Manrope,sans-serif;color:var(--mut);border:1px solid var(--l
 .alloc{font-size:15px;padding:8px 0;border-bottom:1px solid var(--line)}
 .invlist li{gap:2px 12px}
 @media(max-width:560px){.tabs{overflow-x:auto;justify-content:flex-start}.tabs button{flex:none;min-width:84px;padding:0 6px}}
+.acch{display:flex;justify-content:space-between;font-size:15px;margin:16px 0 0;font-weight:700}
+.xfer{color:var(--link);font-weight:700}

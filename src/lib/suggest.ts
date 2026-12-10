@@ -1,10 +1,10 @@
 /** Traduz a categoria que o banco/Pluggy envia (em inglês) para uma das categorias do app. */
 const MAP: [RegExp, string][] = [
-  [/credit card payment/, "Pagamento de fatura"],
+  [/credit card payment/, "Transferência entre contas"],
   [/same person transfer/, "Transferência entre contas"],
   [/tax/, "Impostos e taxas"],
   [/proceeds|dividend|interest(s)? (earned|received)|yield/, "Rendimentos"],
-  [/fixed income|variable income|investment|mutual fund|pension|savings/, "Investimentos"],
+  [/fixed income|variable income|investment|mutual fund|pension|savings/, "Transferência entre contas"],
   [/interests charged|late payment|overdraft|bank fee|fees|loan/, "Juros e tarifas"],
   [/salary|payroll/, "Salário"],
   [/income|retirement|refund|cashback/, "Outras receitas"],

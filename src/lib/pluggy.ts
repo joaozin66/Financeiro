@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { normalize } from "./text";
+import { detectTransfers } from "./transfers";
 
 const BASE = "https://api.pluggy.ai";
 
@@ -158,5 +159,6 @@ export async function syncUser(db: SupabaseClient, userId: string) {
     }).eq("id", item.id);
   }
   await snapshotInvestments(db, userId);
-  return { added };
+  const { transfers } = await detectTransfers(db, userId);
+  return { added, transfers };
 }

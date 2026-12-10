@@ -138,3 +138,5 @@ drop policy if exists "own rows" on public.investment_snapshots;
 create policy "own rows" on public.investment_snapshots for all to authenticated using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
 grant select, insert, update, delete on public.investments, public.investment_snapshots to authenticated;
 grant all on public.investments, public.investment_snapshots to service_role;
+-- Liga cada transferência à conta do outro lado (rode uma vez; já incluído no schema.sql)
+alter table public.transactions add column if not exists transfer_with text;

@@ -9,7 +9,7 @@ const PluggyConnect = dynamic(() => import("react-pluggy-connect").then((m) => m
 
 type Cat = { id: string; name: string; color: string; kind: "expense" | "income" | "ignore" };
 type Acc = { id: string; name: string; type: string; number: string | null; balance: number | null };
-type Tx = { id: string; account_id: string; date: string; description: string; amount: number; pluggy_category: string | null; category_id: string | null; auto: boolean };
+type Tx = { id: string; account_id: string; date: string; description: string; amount: number; pluggy_category: string | null; category_id: string | null; auto: boolean; transfer_with: string | null };
 type Item = { id: string; connector_name: string | null; status: string | null; last_sync: string | null };
 type View = "home" | "inbox" | "list" | "sum" | "inv" | "set";
 type Inv = { id: string; item_id: string; name: string; code: string | null; type: string | null; subtype: string | null; issuer: string | null; balance: number | null; amount_original: number | null; amount_profit: number | null; due_date: string | null; rate: number | null; rate_type: string | null; last_twelve_months_rate: number | null; status: string | null };
@@ -70,7 +70,7 @@ export default function FinanceApp() {
     const all: Tx[] = [];
     for (let from = 0; ; from += 1000) {
       const { data, error } = await sb.from("transactions")
-        .select("id,account_id,date,description,amount,pluggy_category,category_id,auto")
+        .select("id,account_id,date,description,amount,pluggy_category,category_id,auto,transfer_with")
         .gte("date", since.toISOString().slice(0, 10)).order("date", { ascending: false }).range(from, from + 999);
       if (error) { setMsg({ t: error.message, err: true }); break; }
       all.push(...(data as Tx[]).map((t) => ({ ...t, amount: Number(t.amount) })));
@@ -295,7 +295,7 @@ export default function FinanceApp() {
       <ul className="list">{rows.map((t) => (
         <li key={t.id}>
           <span className="d">{t.description}</span><span className={`v ${t.amount < 0 ? "neg" : "pos"}`}>{brl(t.amount)}</span>
-          <span className="tag">{day(t.date)} · {accLabel(t.account_id)}{t.auto ? " · automático" : ""}</span><span />
+          <span className="tag">{day(t.date)} · {accLabel(t.account_id)}{t.transfer_with !== null && t.transfer_with !== undefined ? <b className="xfer"> ↔ {t.transfer_with === "INVEST" ? "Investimentos" : t.transfer_with ? accLabel(t.transfer_with) || "outra conta" : "outra conta"}</b> : t.auto ? " · automático" : ""}</span><span />
           <select aria-label={`Categoria de ${t.description}`} value={t.category_id ?? ""} onChange={(e) => setCategory(t.id, e.target.value)}>
             <option value="">Sem categoria</option>
             {([["A pagar (despesas)", "expense"], ["A receber (receitas)", "income"], ["Não conta no resumo", "ignore"]] as const).map(([label, k]) => (
@@ -393,12 +393,21 @@ export default function FinanceApp() {
           <div className="legend"><span><i className="in" />Entrou</span><span><i className="out" />Saiu</span></div>
         </section>
         <section className="panel">
-          <div className="row"><span className="tag">Saldo nas contas</span><b>{brl(total)}</b></div>
-          <ul className="list">{banks.map((a) => <li key={a.id}><span className="d">{a.name}</span><span className="v">{brl(Number(a.balance) || 0)}</span></li>)}</ul>
-          {cards.length > 0 && <>
-            <span className="tag">Cartões (fatura atual)</span>
-            <ul className="list">{cards.map((a) => <li key={a.id}><span className="d">{a.name}</span><span className="v neg">{brl(Math.abs(Number(a.balance) || 0))}</span></li>)}</ul>
-          </>}
+          {(() => {
+            const invTotal = invs.filter((v) => v.status !== "TOTAL_WITHDRAWAL").reduce((s, v) => s + (v.balance ?? 0), 0);
+            const cardDebt = cards.reduce((s, a) => s + Math.abs(Number(a.balance) || 0), 0);
+            return (<>
+              <div className="row"><span className="tag">Patrimônio (contas + investimentos − faturas)</span><b>{brl(total + invTotal - cardDebt)}</b></div>
+              <h3 className="acch">Conta corrente <b>{brl(total)}</b></h3>
+              <ul className="list">{banks.map((a) => <li key={a.id}><span className="d">{a.name}</span><span className="v">{brl(Number(a.balance) || 0)}</span></li>)}</ul>
+              {cards.length > 0 && <>
+                <h3 className="acch">Cartão de crédito <b className="neg">{brl(cardDebt)}</b></h3>
+                <ul className="list">{cards.map((a) => <li key={a.id}><span className="d">{a.name}</span><span className="v neg">{brl(Math.abs(Number(a.balance) || 0))}</span></li>)}</ul>
+              </>}
+              <h3 className="acch">Investimentos <b className="pos">{brl(invTotal)}</b></h3>
+              <button className="link" onClick={() => setView("inv")}>Ver investimentos</button>
+            </>);
+          })()}
         </section>
         <section className="panel">
           <div className="row"><span className="tag">Onde mais gastou</span><button className="link" onClick={() => setView("sum")}>Ver tudo</button></div>
@@ -504,6 +513,15 @@ export default function FinanceApp() {
           <button className="btn ghost" disabled={busy || !manualId.trim()} onClick={() => saveItem(manualId.trim())}>Adicionar</button>
         </div>
       </details>
+
+      <h2>Transferências entre contas</h2>
+      <p className="sub">Pagamento de fatura, aplicações, resgates e transferências entre suas contas são marcados sozinhos como <b>Transferência entre contas</b> e não contam como gasto nem receita. Isso roda a cada atualização. Lançamentos que você classificou à mão não são alterados.</p>
+      <button className="btn ghost" disabled={busy} onClick={async () => {
+        setBusy(true); setMsg(null);
+        try { const r = await api("/api/transfers", "POST"); setMsg({ t: `${r.transfers} lançamento(s) marcados como transferência entre contas.` }); await load(); }
+        catch (e) { setMsg({ t: (e as Error).message, err: true }); }
+        setBusy(false);
+      }}>Procurar transferências agora</button>
 
       <h2>Categorias</h2>
       <ul className="list">{cats.map((c) => (
