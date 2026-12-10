@@ -1,4 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { IMPORT_START } from "./text";
 
 /** Categorias do banco que indicam dinheiro mudando de lugar entre contas da mesma pessoa. */
 const TRANSFER_CAT = /same person transfer|credit card payment|fixed income|variable income|investment|mutual fund|pension|savings/i;
@@ -25,12 +26,11 @@ export async function detectTransfers(db: SupabaseClient, userId: string) {
   }
   const catId = cat!.id as string;
 
-  const since = new Date(); since.setMonth(since.getMonth() - 13);
-  const rows: T[] = [];
+    const rows: T[] = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await db.from("transactions")
       .select("id,account_id,date,description,amount,pluggy_category,category_id,auto")
-      .eq("user_id", userId).gte("date", since.toISOString().slice(0, 10)).order("date").range(from, from + 999);
+      .eq("user_id", userId).gte("date", IMPORT_START).order("date").range(from, from + 999);
     if (error) throw error;
     rows.push(...(data as T[]).map((t) => ({ ...t, amount: Number(t.amount) })));
     if (!data || data.length < 1000) break;

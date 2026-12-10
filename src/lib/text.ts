@@ -9,3 +9,6 @@ export function normalize(desc: string) {
     .replace(/\s+/g, " ")
     .trim();
 }
+
+/** Lançamentos anteriores a esta data são ignorados na importação e no app. */
+export const IMPORT_START = "2026-10-01";

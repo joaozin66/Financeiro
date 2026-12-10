@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { createClient } from "@/lib/supabase/client";
-import { normalize } from "@/lib/text";
+import { normalize, IMPORT_START } from "@/lib/text";
 import { ptCategory, suggestName } from "@/lib/suggest";
 
 const PluggyConnect = dynamic(() => import("react-pluggy-connect").then((m) => m.PluggyConnect), { ssr: false });
@@ -58,7 +58,6 @@ export default function FinanceApp() {
   const [newCat, setNewCat] = useState({ name: "", kind: "expense" as Cat["kind"], color: "#2e6f8e" });
 
   const load = useCallback(async () => {
-    const since = new Date(); since.setMonth(since.getMonth() - 13);
     const [c, a, i, r, iv, sn] = await Promise.all([
       sb.from("categories").select("id,name,color,kind").order("name"),
       sb.from("accounts").select("id,name,type,number,balance").order("name"),
@@ -71,7 +70,7 @@ export default function FinanceApp() {
     for (let from = 0; ; from += 1000) {
       const { data, error } = await sb.from("transactions")
         .select("id,account_id,date,description,amount,pluggy_category,category_id,auto,transfer_with")
-        .gte("date", since.toISOString().slice(0, 10)).order("date", { ascending: false }).range(from, from + 999);
+        .gte("date", IMPORT_START).order("date", { ascending: false }).range(from, from + 999);
       if (error) { setMsg({ t: error.message, err: true }); break; }
       all.push(...(data as Tx[]).map((t) => ({ ...t, amount: Number(t.amount) })));
       if (!data || data.length < 1000) break;

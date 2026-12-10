@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { normalize } from "./text";
+import { normalize, IMPORT_START } from "./text";
 import { detectTransfers } from "./transfers";
 
 const BASE = "https://api.pluggy.ai";
@@ -112,6 +112,7 @@ export async function syncUser(db: SupabaseClient, userId: string) {
     const from = new Date();
     if (item.last_sync) from.setTime(new Date(item.last_sync).getTime() - 30 * 864e5);
     else from.setMonth(from.getMonth() - 12);
+    if (isoDay(from) < IMPORT_START) from.setTime(new Date(IMPORT_START + "T00:00:00Z").getTime());
 
     const accounts = await get<{ results: PAccount[] }>(key, `/accounts?itemId=${encodeURIComponent(item.id)}`);
     if (accounts.results.length) {
@@ -126,7 +127,7 @@ export async function syncUser(db: SupabaseClient, userId: string) {
     }
 
     for (const acc of accounts.results) {
-      const txs = (await allTransactions(key, acc.id, isoDay(from))).filter((t) => t.status !== "PENDING");
+      const txs = (await allTransactions(key, acc.id, isoDay(from))).filter((t) => t.status !== "PENDING" && t.date.slice(0, 10) >= IMPORT_START);
       if (!txs.length) continue;
       const { data: existing } = await db.from("transactions").select("id").in("id", txs.map((t) => t.id));
       const known = new Set((existing ?? []).map((r) => r.id));
