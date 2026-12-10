@@ -1,0 +1,119 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { normalize } from "./text";
+
+const BASE = "https://api.pluggy.ai";
+
+async function apiKey(): Promise<string> {
+  const res = await fetch(`${BASE}/auth`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      clientId: process.env.PLUGGY_CLIENT_ID,
+      clientSecret: process.env.PLUGGY_CLIENT_SECRET,
+    }),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`Pluggy recusou as chaves (${res.status}). Confira PLUGGY_CLIENT_ID e PLUGGY_CLIENT_SECRET.`);
+  return (await res.json()).apiKey;
+}
+
+async function get<T>(key: string, path: string): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, { headers: { "X-API-KEY": key }, cache: "no-store" });
+  if (!res.ok) throw new Error(`Pluggy ${path.split("?")[0]} respondeu ${res.status}`);
+  return res.json();
+}
+
+export async function createConnectToken(itemId?: string) {
+  const key = await apiKey();
+  const res = await fetch(`${BASE}/connect_token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-API-KEY": key },
+    body: JSON.stringify(itemId ? { itemId } : {}),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`Não foi possível abrir a conexão (${res.status})`);
+  return (await res.json()).accessToken as string;
+}
+
+type PItem = { id: string; status: string; connector?: { name: string } };
+type PAccount = { id: string; name: string; type: string; subtype?: string; number?: string; balance?: number; marketingName?: string };
+type PTx = { id: string; date: string; description: string; amount: number; type: "DEBIT" | "CREDIT"; category?: string; status?: string };
+
+export async function getItem(itemId: string) {
+  const key = await apiKey();
+  return get<PItem>(key, `/items/${encodeURIComponent(itemId)}`);
+}
+
+async function allTransactions(key: string, accountId: string, dateFrom: string) {
+  const out: PTx[] = [];
+  let q: string | null = `?accountId=${encodeURIComponent(accountId)}&dateFrom=${dateFrom}`;
+  for (let i = 0; q && i < 40; i++) {
+    const page: { results: PTx[]; next: string | null } = await get(key, `/v2/transactions${q}`);
+    out.push(...page.results);
+    q = page.next;
+  }
+  return out;
+}
+
+const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+
+/** Busca contas e lançamentos de todas as conexões de um usuário e grava no banco. */
+export async function syncUser(db: SupabaseClient, userId: string) {
+  const key = await apiKey();
+  const { data: items, error } = await db.from("items").select("id,last_sync").eq("user_id", userId);
+  if (error) throw error;
+  const { data: rules } = await db.from("rules").select("pattern,category_id").eq("user_id", userId);
+  const ruleMap = new Map((rules ?? []).map((r) => [r.pattern, r.category_id as string]));
+  let added = 0;
+
+  for (const item of items ?? []) {
+    const info = await get<PItem>(key, `/items/${encodeURIComponent(item.id)}`);
+    const from = new Date();
+    if (item.last_sync) from.setTime(new Date(item.last_sync).getTime() - 30 * 864e5);
+    else from.setMonth(from.getMonth() - 12);
+
+    const accounts = await get<{ results: PAccount[] }>(key, `/accounts?itemId=${encodeURIComponent(item.id)}`);
+    if (accounts.results.length) {
+      const { error: e } = await db.from("accounts").upsert(
+        accounts.results.map((a) => ({
+          id: a.id, user_id: userId, item_id: item.id, name: a.marketingName || a.name,
+          type: a.type, subtype: a.subtype ?? null, number: a.number ?? null,
+          balance: a.balance ?? null, updated_at: new Date().toISOString(),
+        })),
+      );
+      if (e) throw e;
+    }
+
+    for (const acc of accounts.results) {
+      const txs = (await allTransactions(key, acc.id, isoDay(from))).filter((t) => t.status !== "PENDING");
+      if (!txs.length) continue;
+      const { data: existing } = await db.from("transactions").select("id").in("id", txs.map((t) => t.id));
+      const known = new Set((existing ?? []).map((r) => r.id));
+      const row = (t: PTx) => ({
+        id: t.id, user_id: userId, account_id: acc.id, date: t.date.slice(0, 10),
+        description: t.description,
+        amount: t.type === "DEBIT" ? -Math.abs(t.amount) : Math.abs(t.amount),
+        pluggy_category: t.category ?? null,
+      });
+      const fresh = txs.filter((t) => !known.has(t.id)).map((t) => {
+        const cat = ruleMap.get(normalize(t.description));
+        return { ...row(t), category_id: cat ?? null, auto: !!cat };
+      });
+      const old = txs.filter((t) => known.has(t.id)).map(row);
+      if (fresh.length) {
+        const { error: e } = await db.from("transactions").insert(fresh);
+        if (e) throw e;
+        added += fresh.length;
+      }
+      if (old.length) {
+        const { error: e } = await db.from("transactions").upsert(old);
+        if (e) throw e;
+      }
+    }
+
+    await db.from("items").update({
+      status: info.status, connector_name: info.connector?.name ?? null, last_sync: new Date().toISOString(),
+    }).eq("id", item.id);
+  }
+  return { added };
+}

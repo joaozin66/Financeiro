@@ -1,0 +1,96 @@
+-- Cole este arquivo inteiro no Supabase: SQL Editor > New query > Run.
+
+create table if not exists public.categories (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users on delete cascade,
+  name text not null,
+  color text not null default '#5b6673',
+  kind text not null check (kind in ('expense','income','ignore')),
+  created_at timestamptz not null default now(),
+  unique (user_id, name)
+);
+
+create table if not exists public.items (
+  id text primary key,
+  user_id uuid not null default auth.uid() references auth.users on delete cascade,
+  connector_name text,
+  status text,
+  last_sync timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.accounts (
+  id text primary key,
+  user_id uuid not null references auth.users on delete cascade,
+  item_id text not null references public.items on delete cascade,
+  name text not null,
+  type text not null,
+  subtype text,
+  number text,
+  balance numeric(14,2),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.transactions (
+  id text primary key,
+  user_id uuid not null references auth.users on delete cascade,
+  account_id text not null references public.accounts on delete cascade,
+  date date not null,
+  description text not null,
+  amount numeric(14,2) not null,
+  pluggy_category text,
+  category_id uuid references public.categories on delete set null,
+  auto boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create index if not exists transactions_user_date on public.transactions (user_id, date desc);
+
+create table if not exists public.rules (
+  user_id uuid not null default auth.uid() references auth.users on delete cascade,
+  pattern text not null,
+  category_id uuid not null references public.categories on delete cascade,
+  primary key (user_id, pattern)
+);
+
+alter table public.categories enable row level security;
+alter table public.items enable row level security;
+alter table public.accounts enable row level security;
+alter table public.transactions enable row level security;
+alter table public.rules enable row level security;
+
+do $$
+declare t text;
+begin
+  foreach t in array array['categories','items','accounts','transactions','rules'] loop
+    execute format('drop policy if exists "own rows" on public.%I', t);
+    execute format('create policy "own rows" on public.%I for all to authenticated using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()))', t);
+  end loop;
+end $$;
+
+-- Categorias iniciais para cada usuário novo
+create or replace function public.seed_categories()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.categories (user_id, name, color, kind) values
+    (new.id, 'Mercado', '#2e6f8e', 'expense'),
+    (new.id, 'Moradia', '#7a5195', 'expense'),
+    (new.id, 'Contas da casa', '#9c6644', 'expense'),
+    (new.id, 'Transporte', '#ef5675', 'expense'),
+    (new.id, 'Alimentação fora', '#ff764a', 'expense'),
+    (new.id, 'Saúde', '#1f9e89', 'expense'),
+    (new.id, 'Lazer', '#ffa600', 'expense'),
+    (new.id, 'Assinaturas', '#5b6673', 'expense'),
+    (new.id, 'Educação', '#3d7dd8', 'expense'),
+    (new.id, 'Compras', '#c2185b', 'expense'),
+    (new.id, 'Outros gastos', '#9aa6b2', 'expense'),
+    (new.id, 'Salário', '#146c43', 'income'),
+    (new.id, 'Rendimentos', '#2a9d8f', 'income'),
+    (new.id, 'Outras receitas', '#4caf50', 'income'),
+    (new.id, 'Pagamento de fatura', '#b0b8c1', 'ignore'),
+    (new.id, 'Transferência entre contas', '#b0b8c1', 'ignore');
+  return new;
+end $$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created after insert on auth.users
+  for each row execute function public.seed_categories();
