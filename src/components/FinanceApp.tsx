@@ -414,12 +414,14 @@ export default function FinanceApp() {
   }
 
   function Investments() {
+    const gain = (v: Inv) => (v.amount_profit ? v.amount_profit : v.amount_original ? (v.balance ?? 0) - v.amount_original : null);
     const live = invs.filter((v) => v.status !== "TOTAL_WITHDRAWAL" && (v.balance ?? 0) > 0);
     const total = live.reduce((s, v) => s + (v.balance ?? 0), 0);
-    const profit = live.reduce((s, v) => s + (v.amount_profit ?? 0), 0);
-    const original = live.reduce((s, v) => s + (v.amount_original ?? 0), 0);
-    const bank = (id: string) => items.find((i) => i.id === id)?.connector_name ?? "Banco";
-    const keyOf = (v: Inv) => (invGroup === "type" ? v.type ?? "OTHER" : bank(v.item_id));
+    const withOrig = live.filter((v) => v.amount_original);
+    const profit = withOrig.reduce((s, v) => s + (gain(v) ?? 0), 0);
+    const original = withOrig.reduce((s, v) => s + (v.amount_original ?? 0), 0);
+    const bankOf = (v: Inv) => { const n = items.find((i) => i.id === v.item_id)?.connector_name; return n && !/meu ?pluggy/i.test(n) ? n : v.issuer ?? "Outros"; };
+    const keyOf = (v: Inv) => (invGroup === "type" ? v.type ?? "OTHER" : bankOf(v));
     const groups = new Map<string, Inv[]>();
     live.forEach((v) => groups.set(keyOf(v), [...(groups.get(keyOf(v)) ?? []), v]));
     const arr = [...groups.entries()].map(([k, l]) => [k, l, l.reduce((s, v) => s + (v.balance ?? 0), 0)] as const).sort((a, b) => b[2] - a[2]);
@@ -445,7 +447,7 @@ export default function FinanceApp() {
         </section>
         <section className="panel">
           <div className="row"><span className="tag">Distribuição</span>
-            <div className="seg"><button aria-pressed={invGroup === "type"} onClick={() => setInvGroup("type")}>Por tipo</button><button aria-pressed={invGroup === "bank"} onClick={() => setInvGroup("bank")}>Por banco</button></div>
+            <div className="seg"><button aria-pressed={invGroup === "type"} onClick={() => setInvGroup("type")}>Por tipo</button><button aria-pressed={invGroup === "bank"} onClick={() => setInvGroup("bank")}>Por emissor</button></div>
           </div>
           <div className="split" style={{ height: 16, marginTop: 12 }}>{arr.map(([k, , v], i) => <i key={k} style={{ width: `${(v / (total || 1)) * 100}%`, background: color(k, i) }} />)}</div>
           {arr.map(([k, , v], i) => (
@@ -470,10 +472,10 @@ export default function FinanceApp() {
             <li key={x.id}>
               <span className="d">{x.name}</span><span className="v">{brl(x.balance ?? 0)}</span>
               <span className="tag">
-                {[x.subtype ? INV_SUB[x.subtype] ?? x.subtype : null, invGroup === "type" ? bank(x.item_id) : INV_TYPE[x.type ?? ""] ?? null, x.issuer, x.due_date ? `vence ${new Date(x.due_date + "T12:00").toLocaleDateString("pt-BR")}` : null, x.rate ? `${pct(x.rate)}${x.rate_type ? " " + x.rate_type : ""}` : null].filter(Boolean).join(" · ")}
+                {[x.subtype ? INV_SUB[x.subtype] ?? x.subtype : null, invGroup === "type" ? null : INV_TYPE[x.type ?? ""] ?? null, x.issuer, x.due_date ? `vence ${new Date(x.due_date + "T12:00").toLocaleDateString("pt-BR")}` : null, x.rate ? `${pct(x.rate)}${x.rate_type ? " " + x.rate_type : ""}` : null].filter(Boolean).join(" · ")}
               </span>
-              <span className={`tag ${(x.amount_profit ?? 0) >= 0 ? "pos" : "neg"}`} style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-                {x.amount_profit !== null ? `${x.amount_profit >= 0 ? "+" : ""}${brl(x.amount_profit)}` : ""}{x.last_twelve_months_rate !== null ? ` · 12m ${pct(x.last_twelve_months_rate)}` : ""}
+              <span className={`tag ${(gain(x) ?? 0) >= 0 ? "pos" : "neg"}`} style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                {gain(x) !== null ? `${(gain(x) ?? 0) >= 0 ? "+" : ""}${brl(gain(x) ?? 0)}` : ""}{x.last_twelve_months_rate !== null ? ` · 12m ${pct(x.last_twelve_months_rate)}` : ""}
               </span>
             </li>))}
           </ul>
