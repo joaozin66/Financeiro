@@ -444,7 +444,6 @@ export default function FinanceApp() {
             const closing = total - since(end);
             return (<div className="cards3" style={{ marginTop: 12 }}>
               <div><span>Saldo inicial{start === BALANCE_START ? " (01/11)" : ""}</span><b>{brl(opening)}</b></div>
-              <div><span>Movimento da conta</span><b className={closing - opening >= 0 ? "pos" : "neg"}>{brl(closing - opening)}</b></div>
               <div><span>Saldo final</span><b>{brl(closing)}</b></div>
             </div>);
           })()}
