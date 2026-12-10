@@ -86,7 +86,7 @@ begin
     (new.id, 'Juros e tarifas', '#d84315', 'expense'),
     (new.id, 'Outros gastos', '#9aa6b2', 'expense'),
     (new.id, 'Salário', '#146c43', 'income'),
-    (new.id, 'Rendimentos', '#2a9d8f', 'income'),
+    (new.id, 'Rendimentos', '#2a9d8f', 'ignore'),
     (new.id, 'Presentes', '#e91e63', 'expense'),
     (new.id, 'Despesa com Pet', '#8e6c3a', 'expense'),
     (new.id, 'Despesa a Recuperar', '#7a5cff', 'expense'),

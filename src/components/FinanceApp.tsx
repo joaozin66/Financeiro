@@ -106,6 +106,18 @@ export default function FinanceApp() {
   const isCard = (t: Tx) => accById[t.account_id]?.type === "CREDIT";
   const inScope = (t: Tx) => scope === "all" || (scope === "card") === isCard(t);
   const inbox = txs.filter((t) => !t.category_id);
+  // Caixa = o que passou pela conta corrente. Fatura paga é saída; transferência entre contas minhas, investimento e rendimento ficam fora.
+  const bankIds = new Set(accs.filter((a) => a.type !== "CREDIT").map((a) => a.id));
+  const isFatura = (t: Tx) => catById[t.category_id ?? ""]?.name === "Pagamento de fatura" || (!!t.transfer_with && accById[t.transfer_with]?.type === "CREDIT");
+  const isCash = (t: Tx) => bankIds.has(t.account_id) && (catById[t.category_id ?? ""]?.kind !== "ignore" || isFatura(t));
+  const lastBankDay = txs.filter((t) => bankIds.has(t.account_id)).reduce((m, t) => (t.date > m ? t.date : m), "");
+  const monthEnd = (m: string) => { const d = new Date(Number(m.slice(0, 4)), Number(m.slice(5)), 0); return `${m}-${String(d.getDate()).padStart(2, "0")}`; };
+  // O mês está aberto enquanto a conta corrente não chegou ao último dia dele.
+  const isOpen = (m: string) => !lastBankDay || lastBankDay < monthEnd(m);
+  const median = (v: number[]) => { if (!v.length) return 0; const a = [...v].sort((x, y) => x - y), h = Math.floor(a.length / 2); return a.length % 2 ? a[h] : (a[h - 1] + a[h]) / 2; };
+  const closedBefore = (m: string) => { const out: string[] = []; const d = new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, 1);
+    for (let i = 1; i <= 6; i++) { const x = new Date(d.getFullYear(), d.getMonth() - i, 1); const k = `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`; if (`${k}-01` >= IMPORT_START && !isOpen(k)) out.push(k); } return out; };
+  const dm = (iso: string) => iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}` : "—";
   const ruleMap = useMemo(() => new Map(rules.map((r) => [r.pattern, r.category_id])), [rules]);
   const catByName = useMemo(() => Object.fromEntries(cats.map((c) => [c.name, c])), [cats]);
   const suggest = (t: Tx): Cat | undefined => {
@@ -304,17 +316,23 @@ export default function FinanceApp() {
       </div>);
   }
 
-  function Breakdown({ rows, total }: { rows: Tx[]; total: number }) {
+  function Breakdown({ rows, total, same }: { rows: Tx[]; total: number; same?: (t: Tx) => boolean }) {
     const by: Record<string, number> = {};
     rows.forEach((t) => { const k = t.category_id ?? "none"; by[k] = (by[k] || 0) - t.amount; });
     const arr = Object.entries(by).sort((a, b) => b[1] - a[1]);
     const max = arr[0]?.[1] || 1;
+    // "O seu normal": mediana dos meses fechados anteriores (até 6). Só aparece em mês fechado.
+    const hist = same && !isOpen(month) ? closedBefore(month) : [];
+    const normal = (k: string) => median(hist.map((m) => txs.filter((t) => t.date.startsWith(m) && t.amount < 0 && (t.category_id ?? "none") === k && same!(t)).reduce((s, t) => s - t.amount, 0)));
     if (!arr.length) return <div className="empty">Sem gastos neste mês.</div>;
-    return (<>{arr.map(([k, v]) => { const c = catById[k]; return (
+    return (<>{arr.map(([k, v]) => { const c = catById[k]; const n = hist.length ? normal(k) : null; return (
       <div className="bar" key={k}>
-        <div className="row"><span>{c?.name ?? "Sem categoria"}</span><b style={{ whiteSpace: "nowrap" }}>{brl(v)} · {Math.round((v / (total || 1)) * 100)}%</b></div>
+        <div className="row"><span>{c?.name ?? "Sem categoria"}</span><b className="val">{brl(-v)} · {Math.round((v / (total || 1)) * 100)}%</b></div>
         <div className="t"><div className="f" style={{ width: `${(v / max) * 100}%`, background: c?.color ?? "#c3cad2" }} /></div>
-      </div>); })}</>);
+        {n !== null && <div className="tag">o seu normal: <span className={`val${v > n + 0.005 ? " neg" : ""}`}>{brl(-n)}</span></div>}
+      </div>); })}
+      {same && <p className="src">{isOpen(month) ? "Mês aberto: o seu normal só aparece ao lado quando o mês fechar." : hist.length ? `O seu normal é o valor do meio dos ${hist.length} ${hist.length > 1 ? "meses fechados anteriores" : "mês fechado anterior"} (até 6). Vermelho: acima do normal.` : "Sem histórico de meses fechados para comparar."}</p>}
+    </>);
   }
 
   function MonthPick() {
@@ -363,19 +381,19 @@ export default function FinanceApp() {
       <div className="filters"><Scope /></div>
       <div className="cards3">
         <div><span>Entrou</span><b className="pos">{brl(inc)}</b></div>
-        {scope !== "card" && <div><span>Saiu da conta</span><b className="neg">{brl(sum(bankOut))}</b></div>}
-        {scope !== "bank" && <div><span>Gasto no cartão</span><b className="neg">{brl(sum(cardOut))}</b></div>}
+        {scope !== "card" && <div><span>Gasto na conta</span><b className="neg">{brl(-sum(bankOut))}</b></div>}
+        {scope !== "bank" && <div><span>Gasto no cartão</span><b className="neg">{brl(-sum(cardOut))}</b></div>}
         {scope !== "all" && <div><span>Saldo</span><b>{brl(inc - out)}</b></div>}
       </div>
-      <p className="tag">Pagamento de fatura, investimentos e transferências entre suas contas não entram na conta, para não contar o mesmo gasto duas vezes.</p>
+      <p className="tag">Gasto por compra: o cartão conta na data da compra; fatura paga, transferências e rendimentos ficam fora.</p>
       {scope === "all" ? (
         <div className="grid2" style={{ marginTop: 12 }}>
-          <section className="panel"><div className="row"><h2 style={{ margin: 0 }}>Conta corrente</h2><b>{brl(sum(bankOut))}</b></div><Breakdown rows={bankOut} total={sum(bankOut)} /></section>
-          <section className="panel"><div className="row"><h2 style={{ margin: 0 }}>Cartão de crédito</h2><b>{brl(sum(cardOut))}</b></div><Breakdown rows={cardOut} total={sum(cardOut)} /></section>
+          <section className="panel"><div className="row"><h2 style={{ margin: 0 }}>Conta corrente</h2><b className="neg">{brl(-sum(bankOut))}</b></div><Breakdown rows={bankOut} total={sum(bankOut)} same={(t) => !isCard(t) && catById[t.category_id ?? ""]?.kind !== "ignore"} /></section>
+          <section className="panel"><div className="row"><h2 style={{ margin: 0 }}>Cartão de crédito</h2><b className="neg">{brl(-sum(cardOut))}</b></div><Breakdown rows={cardOut} total={sum(cardOut)} same={(t) => isCard(t) && catById[t.category_id ?? ""]?.kind !== "ignore"} /></section>
         </div>
       ) : (<>
         <h2>Gastos por categoria</h2>
-        <Breakdown rows={outs} total={out} />
+        <Breakdown rows={outs} total={out} same={(t) => inScope(t) && catById[t.category_id ?? ""]?.kind !== "ignore"} />
       </>)}
     </>);
   }
@@ -384,14 +402,14 @@ export default function FinanceApp() {
     if (!items.length) return Inbox();
     const months: string[] = [];
     { const d = new Date(Number(month.slice(0, 4)), Number(month.slice(5)) - 1, 1); for (let i = 5; i >= 0; i--) { const x = new Date(d.getFullYear(), d.getMonth() - i, 1); months.push(`${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`); } }
-    const counts = (t: Tx) => catById[t.category_id ?? ""]?.kind !== "ignore" && inScope(t);
+    const counts = (t: Tx) => catById[t.category_id ?? ""]?.kind !== "ignore";
     const stats = months.map((m) => {
-      const r = txs.filter((t) => t.date.startsWith(m) && counts(t));
-      return { m, inc: r.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0), out: r.filter((t) => t.amount < 0).reduce((s, t) => s - t.amount, 0) };
+      const r = txs.filter((t) => t.date.startsWith(m) && isCash(t));
+      return { m, open: isOpen(m), inc: r.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0), out: r.filter((t) => t.amount < 0).reduce((s, t) => s - t.amount, 0) };
     });
     const cur = stats[5], prev = stats[4];
     const maxV = Math.max(1, ...stats.flatMap((s) => [s.inc, s.out]));
-    const delta = prev.out ? Math.round(((cur.out - prev.out) / prev.out) * 100) : null;
+    const delta = !cur.open && !prev.open && prev.out && `${prev.m}-01` >= IMPORT_START ? Math.round(((cur.out - prev.out) / prev.out) * 100) : null;
     const banks = accs.filter((a) => a.type !== "CREDIT");
     const cards = accs.filter((a) => a.type === "CREDIT");
     const total = banks.reduce((s, a) => s + (Number(a.balance) || 0), 0);
@@ -399,19 +417,21 @@ export default function FinanceApp() {
     txs.filter((t) => t.date.startsWith(month) && t.amount < 0 && counts(t)).forEach((t) => { const k = t.category_id ?? "none"; by[k] = (by[k] || 0) - t.amount; });
     const top = Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 5);
     const short = (m: string) => monthName(m).split(" ")[0].slice(0, 3);
+    const nCash = txs.filter((t) => t.date.startsWith(month) && isCash(t)).length;
     return (<>
-      <div className="row"><h1 style={{ margin: 0 }}>Resumo de {monthName(month).split(" ")[0]}</h1><MonthPick /></div>
-      <div className="filters"><Scope /></div>
+      <div className="row"><h1 style={{ margin: 0 }}>{monthName(month).split(" ")[0][0].toUpperCase() + monthName(month).split(" ")[0].slice(1)} {cur.open ? "· aberto" : "· fechado"}</h1><MonthPick /></div>
       <div className="grid2" style={{ marginTop: 6 }}>
         <section className="panel">
-          <span className="tag">Sobrou no mês</span>
-          <div className="big"><span className="key">{brl(cur.inc - cur.out)}</span></div>
+          <span className="sec">Caixa da conta corrente</span>
+          <div className="big"><span className={cur.inc - cur.out < 0 ? "neg" : "pos"}>{brl(cur.inc - cur.out)}</span></div>
+          <p className="tag">{cur.open ? `Sobrou até ${dm(lastBankDay)}; o mês ainda está aberto.` : "Quanto sobrou na conta no mês."}</p>
           <div className="cards3">
-            <div><span>Entrou</span><b className="pos">{brl(cur.inc)}</b></div>
-            <div><span>Saiu</span><b className="neg">{brl(cur.out)}</b></div>
-            <div><span>Gastos vs. mês anterior</span><b>{delta === null ? "–" : `${delta > 0 ? "+" : ""}${delta}%`}</b></div>
+            <div><span>Entrou na conta</span><b className="pos">{brl(cur.inc)}</b></div>
+            <div><span>Saiu da conta</span><b className="neg">{brl(-cur.out)}</b></div>
+            {delta !== null && <div><span>Saída vs. {monthName(prev.m).split(" ")[0]}</span><b className={delta > 0 ? "neg" : "pos"}>{`${delta > 0 ? "+" : ""}${delta}%`}</b></div>}
           </div>
-          {scope !== "card" && (() => {
+          <p className="src">Fatura paga conta como saída; transferências entre suas contas, investimentos e rendimentos ficam fora. Fonte: Nubank via integração · {nCash} lançamentos · até {dm(lastBankDay)}</p>
+          {(() => {
             const bankIds = new Set(banks.map((a) => a.id));
             const bt = txs.filter((t) => bankIds.has(t.account_id));
             const since = (d: string) => bt.filter((t) => t.date >= d).reduce((s, t) => s + t.amount, 0);
@@ -428,15 +448,6 @@ export default function FinanceApp() {
               <div><span>Saldo final</span><b>{brl(closing)}</b></div>
             </div>);
           })()}
-          {scope === "all" && (() => {
-            const mo = txs.filter((t) => t.date.startsWith(month) && t.amount < 0 && counts(t));
-            const b = mo.filter((t) => !isCard(t)).reduce((s, t) => s - t.amount, 0), c = mo.filter(isCard).reduce((s, t) => s - t.amount, 0);
-            const tot = b + c || 1;
-            return (<div style={{ marginTop: 12 }}>
-              <div className="split"><i style={{ width: `${(b / tot) * 100}%` }} className="bank" /><i style={{ width: `${(c / tot) * 100}%` }} className="cardc" /></div>
-              <div className="legend"><span><i className="bank" />Conta corrente {brl(b)}</span><span><i className="cardc" />Cartão {brl(c)}</span></div>
-            </div>);
-          })()}
           {inbox.length > 0 && (
             <div className="card row" style={{ margin: "12px 0 0" }}>
               <span><b>{inbox.length}</b> sem categoria{suggested.length ? `, ${suggested.length} com sugestão` : ""}</span>
@@ -444,15 +455,16 @@ export default function FinanceApp() {
             </div>)}
         </section>
         <section className="panel">
-          <span className="tag">Últimos 6 meses</span>
+          <span className="sec">Entrou e saiu da conta, 6 meses</span>
           <div className="chart" role="img" aria-label="Entradas e saídas dos últimos 6 meses">
             {stats.map((s) => (
-              <div className="col" key={s.m} title={`${monthName(s.m)}: entrou ${brl(s.inc)}, saiu ${brl(s.out)}`}>
+              <div className={`col${s.open ? " open" : ""}`} key={s.m} title={`${monthName(s.m)}${s.open ? " (aberto)" : ""}: entrou ${brl(s.inc)}, saiu ${brl(-s.out)}`}>
                 <div className="bars"><i className="in" style={{ height: `${(s.inc / maxV) * 100}%` }} /><i className="out" style={{ height: `${(s.out / maxV) * 100}%` }} /></div>
                 <span className={s.m === month ? "now" : ""}>{short(s.m)}</span>
               </div>))}
           </div>
-          <div className="legend"><span><i className="in" />Entrou</span><span><i className="out" />Saiu</span></div>
+          <div className="legend"><span><i className="in" />Entrou</span><span><i className="out" />Saiu</span><span>Topo do gráfico: {brl(maxV)}</span>{stats.some((x) => x.open) && <span>Barra clara: mês aberto</span>}</div>
+          <p className="src">Antes de {dm(IMPORT_START)}/{IMPORT_START.slice(0, 4)} não há dados importados.</p>
         </section>
         <section className="panel">
           {(() => {
@@ -472,13 +484,14 @@ export default function FinanceApp() {
           })()}
         </section>
         <section className="panel">
-          <div className="row"><span className="tag">Onde mais gastou</span><button className="link" onClick={() => setView("sum")}>Ver tudo</button></div>
+          <div className="row"><span className="sec">Onde mais gastou (por compra)</span><button className="link" onClick={() => setView("sum")}>Ver tudo</button></div>
           {!top.length && <div className="empty">Sem gastos neste mês.</div>}
           {top.map(([k, v]) => { const c = catById[k]; return (
             <div className="bar" key={k}>
-              <div className="row"><span>{c?.name ?? "Sem categoria"}</span><b style={{ whiteSpace: "nowrap" }}>{brl(v)}</b></div>
+              <div className="row"><span>{c?.name ?? "Sem categoria"}</span><b className="val neg">{brl(-v)}</b></div>
               <div className="t"><div className="f" style={{ width: `${(v / top[0][1]) * 100}%`, background: c?.color ?? "#c3cad2" }} /></div>
             </div>); })}
+          <p className="src">Cartão na data da compra; fatura paga e transferências ficam fora.</p>
         </section>
       </div>
     </>);
@@ -545,7 +558,7 @@ export default function FinanceApp() {
             <div className={`sr${xf ? " sx" : ""}`} role="row" key={t.id}>
               <span>{day(t.date)}</span>
               <span className="ds">{sel.id === "INVEST" ? (t.amount > 0 ? "Aplicação" : "Resgate") : t.description}</span>
-              <span className="ct">{xf ? <b className="xfer">↔ {other(t) || "Transferência"}</b> : c ? <><i className="dot" style={{ background: c.color }} />{c.name}</> : <span className="tag">A classificar</span>}</span>
+              <span className="st-cat">{xf ? <b className="xfer">↔ {other(t) || "Transferência"}</b> : c ? <><i className="dot" style={{ background: c.color }} />{c.name}</> : <span className="tag">A classificar</span>}</span>
               <span className="n pos">{t.amount > 0 ? brl(t.amount) : ""}</span>
               <span className="n neg">{t.amount < 0 ? brl(-t.amount) : ""}</span>
               <span className={`n ${run < 0 ? "neg" : ""}`}>{brl(run)}</span>
@@ -683,15 +696,19 @@ export default function FinanceApp() {
     </>);
   }
 
-  const tabs: [View, string][] = [["home", "Início"], ["inbox", "Classificar"], ["list", "Lançamentos"], ["acc", "Contas"], ["sum", "Categorias"], ["inv", "Investimentos"], ["set", "Ajustes"]];
+  const tabs: [View, string][] = [["home", "O mês"], ["inbox", "Classificar"], ["list", "Lançamentos"], ["acc", "Contas"], ["sum", "Categorias"], ["inv", "Investimentos"], ["set", "Ajustes"]];
 
   return (
     <>
       <div className={`app${view === "inbox" ? "" : " wide"}`}>
-        <div className="top">
-          <span className="sync">{lastSync ? <><i />Atualizado {new Date(lastSync).toLocaleString("pt-BR", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</> : "Sem banco conectado"}</span>
-          {items.length > 0 && <button className="link" onClick={syncNow} disabled={busy}>{busy ? "Atualizando…" : "Atualizar"}</button>}
-        </div>
+        <header className="hd">
+          <div>
+            <span className="hd-k">Controle financeiro</span>
+            <div className="hd-t">Olá, João</div>
+            <span className="hd-s">{new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })} (Brasília) · {monthName(thisMonth()).split(" ")[0]} {isOpen(thisMonth()) ? "ainda está aberto" : "fechado"} · conta até {dm(lastBankDay)}{lastSync ? ` · banco lido ${new Date(lastSync).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}` : ""}</span>
+          </div>
+          {items.length > 0 && <button className="btn ghost" onClick={syncNow} disabled={busy}>{busy ? "Atualizando…" : "Atualizar do banco"}</button>}
+        </header>
         {msg && <p className={`msg${msg.err ? " err" : ""}`} role="status">{msg.t}</p>}
         <main>
           {loading ? <div className="empty">Carregando…</div>
