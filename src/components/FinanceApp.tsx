@@ -56,6 +56,7 @@ export default function FinanceApp() {
   const [token, setToken] = useState<string | null>(null);
   const [manualId, setManualId] = useState("");
   const [pick, setPick] = useState("");
+  const [pickTo, setPickTo] = useState("");
   const [newCat, setNewCat] = useState({ name: "", kind: "expense" as Cat["kind"], color: "#2e6f8e" });
 
   const load = useCallback(async () => {
@@ -146,6 +147,47 @@ export default function FinanceApp() {
     if (error) setMsg({ t: error.message, err: true });
   }
 
+  const isXferCat = (id: string | null | undefined) => catById[id ?? ""]?.kind === "ignore";
+  const xferCat = () => cats.find((c) => c.name === "Transferência entre contas") ?? cats.find((c) => c.kind === "ignore");
+  const daysApart = (a: string, b: string) => Math.abs(new Date(a).getTime() - new Date(b).getTime()) / 864e5;
+  // Lançamento da outra conta com o mesmo valor e sinal oposto, em até 5 dias.
+  const counterpart = (t: Tx, accId?: string) => txs.filter((x) => x.id !== t.id && x.account_id !== t.account_id && (!accId || x.account_id === accId)
+    && Math.abs(x.amount + t.amount) < 0.005 && daysApart(x.date, t.date) <= 5
+    && (x.transfer_with === null || x.transfer_with === undefined || x.transfer_with === "" || x.transfer_with === t.account_id))
+    .sort((a, b) => daysApart(a.date, t.date) - daysApart(b.date, t.date))[0];
+  const guessTarget = (t: Tx) => t.transfer_with || counterpart(t)?.account_id || (/invest|aplica|resgate|tesouro|cdb/i.test(`${t.pluggy_category} ${t.description}`) ? "INVEST" : "");
+
+  async function linkTransfer(t: Tx, target: string, catId?: string) {
+    const cat = catId && isXferCat(catId) ? catId : isXferCat(t.category_id) ? t.category_id! : xferCat()?.id;
+    if (!cat) return;
+    const updates: { id: string; category_id: string | null; transfer_with: string | null }[] = [];
+    // desfaz o vínculo antigo do outro lado
+    const prev = t.transfer_with && t.transfer_with !== "INVEST" && t.transfer_with !== "OUT" ? counterpart(t, t.transfer_with) : undefined;
+    if (prev && prev.transfer_with === t.account_id && prev.account_id !== target) updates.push({ id: prev.id, category_id: prev.category_id, transfer_with: null });
+    updates.push({ id: t.id, category_id: cat, transfer_with: target || null });
+    let note = "";
+    if (target && target !== "INVEST" && target !== "OUT") {
+      const other = counterpart(t, target);
+      if (other) { updates.push({ id: other.id, category_id: cat, transfer_with: t.account_id }); note = ` A ${t.amount < 0 ? "entrada" : "saída"} de ${brl(Math.abs(t.amount))} em ${accLabel(target)} (${day(other.date)}) foi ligada a este lançamento.`; }
+      else note = ` Ainda não há ${t.amount < 0 ? "entrada" : "saída"} de ${brl(Math.abs(t.amount))} em ${accLabel(target)}; quando o banco mandar, é só escolher a conta de novo.`;
+    }
+    setTxs((p) => p.map((x) => { const u = updates.find((y) => y.id === x.id); return u ? { ...x, ...u, auto: false } : x; }));
+    for (const u of updates) {
+      const { error } = await sb.from("transactions").update({ category_id: u.category_id, transfer_with: u.transfer_with, auto: false }).eq("id", u.id);
+      if (error) { setMsg({ t: error.message, err: true }); return; }
+    }
+    setMsg({ t: (target === "INVEST" ? "Transferência ligada aos Investimentos." : target === "OUT" ? "Transferência para uma conta fora do app." : target ? `Transferência ${t.amount < 0 ? "para" : "de"} ${accLabel(target)}.` : "Conta da transferência removida.") + note });
+  }
+
+  function XferTo({ t, value, onPick }: { t: Tx; value: string; onPick: (v: string) => void }) {
+    return (<select className="xto" aria-label={t.amount < 0 ? "Enviado para qual conta" : "Recebido de qual conta"} value={value} onChange={(e) => onPick(e.target.value)}>
+      <option value="">{t.amount < 0 ? "↔ Enviado para qual conta?" : "↔ Recebido de qual conta?"}</option>
+      {accs.filter((a) => a.id !== t.account_id).map((a) => <option key={a.id} value={a.id}>{t.amount < 0 ? "Para " : "De "}{accLabel(a.id)}</option>)}
+      <option value="INVEST">{t.amount < 0 ? "Para " : "De "}Investimentos</option>
+      <option value="OUT">Conta fora do app</option>
+    </select>);
+  }
+
   async function undo() {
     if (!last) return;
     setTxs((p) => p.map((x) => (last.ids.includes(x.id) ? { ...x, category_id: null } : x)));
@@ -154,8 +196,9 @@ export default function FinanceApp() {
   }
 
   async function setCategory(id: string, catId: string) {
-    setTxs((p) => p.map((x) => (x.id === id ? { ...x, category_id: catId || null, auto: false } : x)));
-    await sb.from("transactions").update({ category_id: catId || null, auto: false }).eq("id", id);
+    const keep = isXferCat(catId);
+    setTxs((p) => p.map((x) => (x.id === id ? { ...x, category_id: catId || null, auto: false, transfer_with: keep ? x.transfer_with : null } : x)));
+    await sb.from("transactions").update({ category_id: catId || null, auto: false, ...(keep ? {} : { transfer_with: null }) }).eq("id", id);
   }
 
   async function syncNow() {
@@ -231,19 +274,20 @@ export default function FinanceApp() {
         <div className="desc">{t.description}</div>
         <div className={`amt ${t.amount < 0 ? "neg" : "pos"}`}>{brl(t.amount)}</div>
         {sug && (
-          <button className="sugbtn" onClick={() => categorize(t, sug)}>
+          <button className="sugbtn" onClick={() => { if (sug.kind === "ignore" && pick !== sug.id) { setPick(sug.id); setPickTo(guessTarget(t)); } else { categorize(t, sug); if (sug.kind === "ignore") linkTransfer(t, pickTo, sug.id); setPick(""); setPickTo(""); } }}>
             <span className="dot" style={{ background: sug.color }} />
             <span className="grow">{sug.name}<small>Sugerido · toque para aceitar</small></span>
             <span aria-hidden>✓</span>
           </button>)}
-        <form className="pick" onSubmit={(e) => { e.preventDefault(); const c = catById[pick]; if (c) { categorize(t, c); setPick(""); } }}>
-          <select aria-label="Escolher categoria" value={pick} onChange={(e) => setPick(e.target.value)}>
+        <form className="pick" onSubmit={(e) => { e.preventDefault(); const c = catById[pick]; if (c) { categorize(t, c); if (c.kind === "ignore") linkTransfer(t, pickTo, c.id); setPick(""); setPickTo(""); } }}>
+          <select aria-label="Escolher categoria" value={pick} onChange={(e) => { setPick(e.target.value); if (isXferCat(e.target.value)) setPickTo(guessTarget(t)); }}>
             <option value="">{sug ? "Ou escolha outra categoria…" : "Escolha a categoria…"}</option>
             {groups.map(([label, list]) => list.length > 0 && (
               <optgroup key={label} label={label}>
                 {list.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </optgroup>))}
           </select>
+          {isXferCat(pick) && <XferTo t={t} value={pickTo} onPick={setPickTo} />}
           <button className="btn" disabled={!pick}>Confirmar</button>
         </form>
         <label className="check"><input type="checkbox" checked={similar} onChange={(e) => setSimilar(e.target.checked)} />Usar a mesma categoria para lançamentos parecidos, agora e nos próximos</label>
@@ -301,6 +345,7 @@ export default function FinanceApp() {
             {([["A pagar (despesas)", "expense"], ["A receber (receitas)", "income"], ["Não conta no resumo", "ignore"]] as const).map(([label, k]) => (
               <optgroup key={k} label={label}>{cats.filter((c) => c.kind === k).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</optgroup>))}
           </select>
+          {isXferCat(t.category_id) && <XferTo t={t} value={t.transfer_with ?? ""} onPick={(v) => linkTransfer(t, v)} />}
         </li>))}
       </ul>
     </>);
@@ -472,7 +517,7 @@ export default function FinanceApp() {
     let run = opening;
     const card = accs.find((x) => x.id === sel.id && x.type === "CREDIT");
     const nextDue = (d: number) => { const t = new Date(); let x = new Date(t.getFullYear(), t.getMonth(), d); if (x < new Date(t.getFullYear(), t.getMonth(), t.getDate())) x = new Date(t.getFullYear(), t.getMonth() + 1, d); return x.toLocaleDateString("pt-BR", { day: "2-digit", month: "short" }); };
-    const other = (t: Tx) => (sel.id === "INVEST" ? accLabel(t.transfer_with ?? "") : t.transfer_with === "INVEST" ? "Investimentos" : t.transfer_with ? accLabel(t.transfer_with) : "");
+    const other = (t: Tx) => (sel.id === "INVEST" ? accLabel(t.transfer_with ?? "") : t.transfer_with === "INVEST" ? "Investimentos" : t.transfer_with === "OUT" ? "Fora do app" : t.transfer_with ? accLabel(t.transfer_with) : "");
 
     return (<>
       <div className="row"><h1 style={{ margin: 0 }}>Extrato das contas</h1><MonthPick /></div>

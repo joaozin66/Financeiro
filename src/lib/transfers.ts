@@ -35,7 +35,7 @@ export async function detectTransfers(db: SupabaseClient, userId: string) {
     rows.push(...(data as T[]).map((t) => ({ ...t, amount: Number(t.amount) })));
     if (!data || data.length < 1000) break;
   }
-  const free = (t: T) => !t.category_id || t.auto || t.category_id === catId;
+  const free = (t: T) => !t.category_id || t.auto; // o que o usuário escolheu à mão não é alterado
   const marks = new Map<string, string>(); // id -> conta de destino/origem ("INVEST" para investimentos)
 
   // 1) Pares: mesma quantia saindo de uma conta e entrando em outra em até 3 dias.
