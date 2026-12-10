@@ -44,7 +44,8 @@ Nenhuma senha ou chave vai no código. Elas ficam só nas configurações da Ver
 
 ### 4. Usar
 1. Abra o endereço, crie sua conta e confirme o email.
-2. Em **Ajustes → Conectar banco**, escolha **MeuPluggy** e autorize. Os últimos 12 meses são importados.
+2. Em **Ajustes → Conectar banco**, procure **MeuPluggy** na lista e autorize com a mesma conta do meu.pluggy.ai. Os últimos 12 meses são importados.
+   Se o MeuPluggy não aparecer, abra o Demo no painel da Pluggy, conecte o MeuPluggy lá, copie o **Item ID** e cole em **Ajustes → Já tenho um Item ID**.
 3. No celular, abra o site e use "Adicionar à tela inicial".
 
 ## Desenvolvimento local
