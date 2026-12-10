@@ -329,7 +329,7 @@ export default function FinanceApp() {
       <div className="bar" key={k}>
         <div className="row"><span>{c?.name ?? "Sem categoria"}</span><b className="val">{brl(-v)} · {Math.round((v / (total || 1)) * 100)}%</b></div>
         <div className="t"><div className="f" style={{ width: `${(v / max) * 100}%`, background: c?.color ?? "#c3cad2" }} /></div>
-        {n !== null && <div className="tag">o seu normal: <span className={`val${v > n + 0.005 ? " neg" : ""}`}>{brl(-n)}</span></div>}
+        {n !== null && <div className="tag">o seu normal: <span className={`val${v > n + 0.005 ? " neg" : ""}`}>{brl(n ? -n : 0)}</span></div>}
       </div>); })}
       {same && <p className="src">{isOpen(month) ? "Mês aberto: o seu normal só aparece ao lado quando o mês fechar." : hist.length ? `O seu normal é o valor do meio dos ${hist.length} ${hist.length > 1 ? "meses fechados anteriores" : "mês fechado anterior"} (até 6). Vermelho: acima do normal.` : "Sem histórico de meses fechados para comparar."}</p>}
     </>);
@@ -430,7 +430,7 @@ export default function FinanceApp() {
             <div><span>Saiu da conta</span><b className="neg">{brl(-cur.out)}</b></div>
             {delta !== null && <div><span>Saída vs. {monthName(prev.m).split(" ")[0]}</span><b className={delta > 0 ? "neg" : "pos"}>{`${delta > 0 ? "+" : ""}${delta}%`}</b></div>}
           </div>
-          <p className="src">Fatura paga conta como saída; transferências entre suas contas, investimentos e rendimentos ficam fora. Fonte: Nubank via integração · {nCash} lançamentos · até {dm(lastBankDay)}</p>
+          <p className="src">Fatura paga conta como saída; transferências entre suas contas, investimentos e rendimentos ficam fora. Fonte: Nubank via integração · {nCash} lançamentos · até {dm(lastBankDay < monthEnd(month) ? lastBankDay : monthEnd(month))}</p>
           {(() => {
             const bankIds = new Set(banks.map((a) => a.id));
             const bt = txs.filter((t) => bankIds.has(t.account_id));
