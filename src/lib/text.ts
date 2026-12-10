@@ -12,3 +12,6 @@ export function normalize(desc: string) {
 
 /** Lançamentos anteriores a esta data são ignorados na importação e no app. */
 export const IMPORT_START = "2026-10-01";
+
+/** O saldo da conta corrente é controlado a partir desta data (saldo inicial). */
+export const BALANCE_START = "2026-11-01";

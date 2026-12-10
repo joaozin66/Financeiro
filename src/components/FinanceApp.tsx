@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { createClient } from "@/lib/supabase/client";
-import { normalize, IMPORT_START } from "@/lib/text";
+import { normalize, IMPORT_START, BALANCE_START } from "@/lib/text";
 import { ptCategory, suggestName } from "@/lib/suggest";
 
 const PluggyConnect = dynamic(() => import("react-pluggy-connect").then((m) => m.PluggyConnect), { ssr: false });
@@ -365,6 +365,23 @@ export default function FinanceApp() {
             <div><span>Saiu</span><b className="neg">{brl(cur.out)}</b></div>
             <div><span>Gastos vs. mês anterior</span><b>{delta === null ? "–" : `${delta > 0 ? "+" : ""}${delta}%`}</b></div>
           </div>
+          {scope !== "card" && (() => {
+            const bankIds = new Set(banks.map((a) => a.id));
+            const bt = txs.filter((t) => bankIds.has(t.account_id));
+            const since = (d: string) => bt.filter((t) => t.date >= d).reduce((s, t) => s + t.amount, 0);
+            const start = `${month}-01`;
+            if (start < BALANCE_START) return (
+              <div className="card" style={{ margin: "12px 0 0" }}><span className="tag">Saldo da conta corrente: controlado a partir de novembro/2026</span></div>);
+            const opening = total - since(start);
+            const next = new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 1);
+            const end = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}-01`;
+            const closing = total - since(end);
+            return (<div className="cards3" style={{ marginTop: 12 }}>
+              <div><span>Saldo inicial{start === BALANCE_START ? " (01/11)" : ""}</span><b>{brl(opening)}</b></div>
+              <div><span>Movimento da conta</span><b className={closing - opening >= 0 ? "pos" : "neg"}>{brl(closing - opening)}</b></div>
+              <div><span>Saldo final</span><b>{brl(closing)}</b></div>
+            </div>);
+          })()}
           {scope === "all" && (() => {
             const mo = txs.filter((t) => t.date.startsWith(month) && t.amount < 0 && counts(t));
             const b = mo.filter((t) => !isCard(t)).reduce((s, t) => s - t.amount, 0), c = mo.filter(isCard).reduce((s, t) => s - t.amount, 0);
