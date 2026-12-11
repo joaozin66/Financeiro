@@ -51,6 +51,7 @@ export default function FinanceApp() {
   const [ledger, setLedger] = useState("");
   const [scope, setScope] = useState<"all" | "bank" | "card">("all");
   const [q, setQ] = useState("");
+  const [calDay, setCalDay] = useState(0);
   const [similar, setSimilar] = useState(true);
   const [last, setLast] = useState<{ ids: string[]; name: string } | null>(null);
   const [token, setToken] = useState<string | null>(null);
@@ -345,9 +346,40 @@ export default function FinanceApp() {
     const list: string[] = [];
     for (let m = thisMonth(); m >= IMPORT_START.slice(0, 7); m = shiftMonth(m, -1)) list.push(m);
     if (!list.includes(month)) list.push(month);
-    return (<select className="mpick" aria-label="Mês" value={month} onChange={(e) => setMonth(e.target.value)}>
+    return (<select className="mpick" aria-label="Mês" value={month} onChange={(e) => { setMonth(e.target.value); setCalDay(0); }}>
       {list.map((m) => <option key={m} value={m}>{monthName(m).replace(/^./, (c) => c.toUpperCase())}{m === thisMonth() && isOpen(m) ? " (aberto)" : ""}</option>)}
     </select>);
+  }
+
+  // Gasto do cartão por dia de compra (regras.md: "gasto" é por compra; fatura paga e saldo em atraso ficam fora).
+  function CardCalendar() {
+    const rows = txs.filter((t) => t.date.startsWith(month) && isCard(t) && t.amount < 0 && !isCarry(t) && catById[t.category_id ?? ""]?.kind !== "ignore");
+    const y = Number(month.slice(0, 4)), mo = Number(month.slice(5)) - 1;
+    const days = new Date(y, mo + 1, 0).getDate();
+    const lead = (new Date(y, mo, 1).getDay() + 6) % 7; // semana começa na segunda
+    const byDay = new Map<number, Tx[]>();
+    rows.forEach((t) => { const d = Number(t.date.slice(8, 10)); byDay.set(d, [...(byDay.get(d) ?? []), t]); });
+    const total = rows.reduce((s, t) => s + t.amount, 0);
+    const lastCard = txs.filter(isCard).reduce((m, t) => (t.date > m ? t.date : m), "");
+    const topCat = (l: Tx[]) => { const by: Record<string, number> = {}; l.forEach((t) => { const k = t.category_id ?? "none"; by[k] = (by[k] || 0) - t.amount; }); const k = Object.entries(by).sort((a, b) => b[1] - a[1])[0]?.[0]; return k && k !== "none" ? catById[k]?.name ?? "" : "A classificar"; };
+    const [open, setOpen] = [calDay, setCalDay];
+    const sel = open ? byDay.get(open) ?? [] : [];
+    return (<section className="panel" style={{ marginTop: 12 }}>
+      <div className="row"><span className="sec">Cartão de crédito dia a dia</span><b className="val neg">{brl(total)}</b></div>
+      <div className="cal-g" role="grid" aria-label="Gasto do cartão por dia">
+        {["seg", "ter", "qua", "qui", "sex", "sáb", "dom"].map((d) => <span key={d} className="cal-h">{d}</span>)}
+        {Array.from({ length: lead }, (_, i) => <span key={`e${i}`} />)}
+        {Array.from({ length: days }, (_, i) => i + 1).map((d) => { const l = byDay.get(d) ?? []; const v = l.reduce((s, t) => s + t.amount, 0); return (
+          <button key={d} className={`cal-d${l.length ? " has" : ""}${open === d ? " on" : ""}`} onClick={() => setOpen(open === d ? 0 : d)} disabled={!l.length} aria-label={`Dia ${d}: ${l.length ? brl(v) : "sem gasto"}`}>
+            <span className="cal-n">{d}</span>
+            {l.length > 0 && <><span className="cal-v">{brl(v)}</span><span className="cal-c">{topCat(l)}</span></>}
+          </button>); })}
+      </div>
+      {open > 0 && sel.length > 0 && (<ul className="list" style={{ marginTop: 10 }}>
+        {sel.map((t) => <li key={t.id}><span className="d">{t.description}<span className="tag"> · {catById[t.category_id ?? ""]?.name ?? "A classificar"}</span></span><span className="v neg">{brl(t.amount)}</span></li>)}
+      </ul>)}
+      <p className="src">{rows.length ? "Toque num dia para ver as compras. Cada dia mostra o total e a categoria principal." : `Nenhuma compra no cartão neste mês${lastCard && lastCard < `${month}-01` ? `: o banco mandou compras do cartão só até ${dm(lastCard)}` : ""}.`} Fonte: Nubank via integração · {rows.length} compras · data da compra; fatura paga e atraso ficam fora.</p>
+    </section>);
   }
 
   function Summary() {
@@ -367,6 +399,7 @@ export default function FinanceApp() {
         {scope !== "all" && <div><span>Saldo</span><b>{brl(inc - out)}</b></div>}
       </div>
       <p className="tag">Gasto por compra: o cartão conta na data da compra; fatura paga, transferências e rendimentos ficam fora.</p>
+      {scope !== "bank" && CardCalendar()}
       {scope === "all" ? (
         <div className="grid2" style={{ marginTop: 12 }}>
           <section className="panel"><div className="row"><h2 style={{ margin: 0 }}>Conta corrente</h2><b className="neg">{brl(-sum(bankOut))}</b></div><Breakdown rows={bankOut} total={sum(bankOut)} same={(t) => !isCard(t) && catById[t.category_id ?? ""]?.kind !== "ignore" && !isCarry(t)} /></section>
