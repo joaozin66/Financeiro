@@ -9,7 +9,7 @@ const PluggyConnect = dynamic(() => import("react-pluggy-connect").then((m) => m
 
 type Cat = { id: string; name: string; color: string; kind: "expense" | "income" | "ignore" };
 type Acc = { id: string; name: string; type: string; number: string | null; balance: number | null; bill_due_day: number | null; pluggy_due_date: string | null };
-type Tx = { id: string; account_id: string; date: string; description: string; amount: number; pluggy_category: string | null; category_id: string | null; auto: boolean; transfer_with: string | null };
+type Tx = { id: string; account_id: string; date: string; description: string; amount: number; pluggy_category: string | null; category_id: string | null; auto: boolean; transfer_with: string | null; pending?: boolean | null };
 type Item = { id: string; connector_name: string | null; status: string | null; last_sync: string | null };
 type View = "home" | "inbox" | "acc" | "sum" | "inv" | "set";
 type Inv = { id: string; item_id: string; name: string; code: string | null; type: string | null; subtype: string | null; issuer: string | null; balance: number | null; amount_original: number | null; amount_profit: number | null; due_date: string | null; rate: number | null; rate_type: string | null; last_twelve_months_rate: number | null; status: string | null };
@@ -72,7 +72,7 @@ export default function FinanceApp() {
     const all: Tx[] = [];
     for (let from = 0; ; from += 1000) {
       const { data, error } = await sb.from("transactions")
-        .select("id,account_id,date,description,amount,pluggy_category,category_id,auto,transfer_with")
+        .select("id,account_id,date,description,amount,pluggy_category,category_id,auto,transfer_with,pending")
         .gte("date", IMPORT_START).order("date", { ascending: false }).range(from, from + 999);
       if (error) { setMsg({ t: error.message, err: true }); break; }
       all.push(...(data as Tx[]).map((t) => ({ ...t, amount: Number(t.amount) })));
@@ -289,7 +289,7 @@ export default function FinanceApp() {
           <button className="btn" onClick={acceptAll} disabled={busy}>Aceitar todas as sugestões</button>
         </div>)}
       <article className="tx" key={t.id}>
-        <span className="tag">{day(t.date)} · {accLabel(t.account_id)}{t.pluggy_category ? ` · banco diz: ${ptCategory(t.pluggy_category)}` : ""}</span>
+        <span className="tag">{t.pending && <i className="pend">pendente</i>}{day(t.date)} · {accLabel(t.account_id)}{t.pluggy_category ? ` · banco diz: ${ptCategory(t.pluggy_category)}` : ""}</span>
         <div className="desc">{t.description}</div>
         <div className={`amt ${t.amount < 0 ? "neg" : "pos"}`}>{brl(t.amount)}</div>
         {sug && (
@@ -587,7 +587,7 @@ export default function FinanceApp() {
           return (
           <div className={`sr${xf ? " sx" : ""}`} role="row" key={t.id}>
             <span>{day(t.date)}</span>
-            <span className="ds" title={t.description}>{sel.id === "INVEST" ? `${t.amount > 0 ? "Aplicação" : "Resgate"} · ${t.description}` : t.description}</span>
+            <span className="ds" title={t.description}>{t.pending && <i className="pend">pendente</i>}{sel.id === "INVEST" ? `${t.amount > 0 ? "Aplicação" : "Resgate"} · ${t.description}` : t.description}</span>
             <span className="st-cat">
               <select aria-label={`Categoria de ${t.description}`} value={t.category_id ?? ""} onChange={(e) => setCategory(t.id, e.target.value)} className={t.category_id ? "" : "st-none"}>
                 <option value="">A classificar</option>

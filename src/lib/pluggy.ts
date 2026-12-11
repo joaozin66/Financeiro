@@ -127,20 +127,38 @@ export async function syncUser(db: SupabaseClient, userId: string) {
     }
 
     for (const acc of accounts.results) {
-      const txs = (await allTransactions(key, acc.id, isoDay(from))).filter((t) => t.status !== "PENDING" && t.date.slice(0, 10) >= IMPORT_START);
-      if (!txs.length) continue;
-      const { data: existing } = await db.from("transactions").select("id").in("id", txs.map((t) => t.id));
+      // Compras pendentes (ainda não lançadas na fatura) também entram, para você classificar logo.
+      const txs = (await allTransactions(key, acc.id, isoDay(from))).filter((t) => t.date.slice(0, 10) >= IMPORT_START);
+      const returned = new Set(txs.map((t) => t.id));
+      // Pendentes que o banco não devolve mais: viraram lançamento definitivo (com outro id) ou foram canceladas.
+      const { data: pend } = await db.from("transactions").select("id,date,description,amount,category_id,auto,transfer_with")
+        .eq("user_id", userId).eq("account_id", acc.id).eq("pending", true).gte("date", isoDay(from));
+      const stale = (pend ?? []).filter((p) => !returned.has(p.id));
+      if (!txs.length && !stale.length) continue;
+      const { data: existing } = txs.length ? await db.from("transactions").select("id").in("id", txs.map((t) => t.id)) : { data: [] };
       const known = new Set((existing ?? []).map((r) => r.id));
       const row = (t: PTx) => ({
         id: t.id, user_id: userId, account_id: acc.id, date: t.date.slice(0, 10),
         description: t.description,
         amount: t.type === "DEBIT" ? -Math.abs(t.amount) : Math.abs(t.amount),
         pluggy_category: t.category ?? null,
+        pending: t.status === "PENDING",
       });
+      const usedStale = new Set<string>();
       const fresh = txs.filter((t) => !known.has(t.id)).map((t) => {
+        const r = row(t);
+        // Herda a categoria que você já deu quando a compra estava pendente.
+        const prev = stale.find((p) => !usedStale.has(p.id) && Math.abs(Number(p.amount) - r.amount) < 0.005
+          && Math.abs(new Date(p.date).getTime() - new Date(r.date).getTime()) <= 5 * 864e5
+          && (normalize(p.description) === normalize(t.description) || normalize(t.description).startsWith(normalize(p.description).slice(0, 8))));
+        if (prev && prev.category_id) { usedStale.add(prev.id); return { ...r, category_id: prev.category_id, auto: prev.auto, transfer_with: prev.transfer_with }; }
         const cat = ruleMap.get(normalize(t.description));
-        return { ...row(t), category_id: cat ?? null, auto: !!cat };
+        return { ...r, category_id: cat ?? null, auto: !!cat };
       });
+      if (stale.length) {
+        const { error: e } = await db.from("transactions").delete().in("id", stale.map((p) => p.id)).eq("user_id", userId);
+        if (e) throw e;
+      }
       const old = txs.filter((t) => known.has(t.id)).map(row);
       if (fresh.length) {
         const { error: e } = await db.from("transactions").insert(fresh);

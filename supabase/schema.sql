@@ -146,3 +146,5 @@ alter table public.transactions add column if not exists transfer_with text;
 -- Data de pagamento (vencimento) da fatura do cartão
 alter table public.accounts add column if not exists bill_due_day smallint check (bill_due_day between 1 and 31);
 alter table public.accounts add column if not exists pluggy_due_date date;
+-- Compras ainda pendentes (antes de entrar na fatura)
+alter table public.transactions add column if not exists pending boolean not null default false;
