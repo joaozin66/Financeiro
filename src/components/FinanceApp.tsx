@@ -2,13 +2,15 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { createClient } from "@/lib/supabase/client";
-import { normalize, IMPORT_START, BALANCE_START } from "@/lib/text";
+import { normalize } from "@/lib/text";
+import { decodeOfx, parseOfx } from "@/lib/ofx";
 import { ptCategory, suggestName } from "@/lib/suggest";
 
 const PluggyConnect = dynamic(() => import("react-pluggy-connect").then((m) => m.PluggyConnect), { ssr: false });
 
 type Cat = { id: string; name: string; color: string; kind: "expense" | "income" | "ignore" };
-type Acc = { id: string; name: string; type: string; number: string | null; balance: number | null; bill_due_day: number | null; pluggy_due_date: string | null };
+type Acc = { id: string; name: string; type: string; number: string | null; balance: number | null; bill_due_day: number | null; pluggy_due_date: string | null; manual?: boolean };
+type Profile = { first_name: string; last_name: string; username: string | null; import_mode: "ofx" | "pluggy"; n_checking: number; n_cards: number; has_investments: boolean; import_start: string | null; balance_start: string | null };
 type Tx = { id: string; account_id: string; date: string; description: string; amount: number; pluggy_category: string | null; category_id: string | null; auto: boolean; transfer_with: string | null; pending?: boolean | null };
 type Item = { id: string; connector_name: string | null; status: string | null; last_sync: string | null };
 type View = "home" | "inbox" | "acc" | "sum" | "inv" | "set";
@@ -52,7 +54,8 @@ export default function FinanceApp() {
   const [scope, setScope] = useState<"all" | "bank" | "card">("all");
   const [q, setQ] = useState("");
   const [calDay, setCalDay] = useState(0);
-  const [me, setMe] = useState<{ email: string; created: string; last: string } | null>(null);
+  const [prof, setProf] = useState<Profile | null>(null);
+  const [me, setMe] = useState<{ id: string; email: string; created: string; last: string } | null>(null);
   const [pw, setPw] = useState({ a: "", b: "", open: false });
   const [similar, setSimilar] = useState(true);
   const [last, setLast] = useState<{ ids: string[]; name: string } | null>(null);
@@ -63,10 +66,12 @@ export default function FinanceApp() {
   const [newCat, setNewCat] = useState({ name: "", kind: "expense" as Cat["kind"], color: "#2e6f8e" });
 
   const load = useCallback(async () => {
-    sb.auth.getUser().then(({ data }) => { const u = data.user; if (u) setMe({ email: u.email ?? "", created: u.created_at, last: u.last_sign_in_at ?? "" }); });
+    sb.auth.getUser().then(({ data }) => { const u = data.user; if (u) setMe({ id: u.id, email: u.email ?? "", created: u.created_at, last: u.last_sign_in_at ?? "" }); });
+    const { data: pf } = await sb.from("profiles").select("first_name,last_name,username,import_mode,n_checking,n_cards,has_investments,import_start,balance_start").maybeSingle();
+    setProf((pf as Profile) ?? null);
     const [c, a, i, r, iv, sn] = await Promise.all([
       sb.from("categories").select("id,name,color,kind").order("name"),
-      sb.from("accounts").select("id,name,type,number,balance,bill_due_day,pluggy_due_date").order("name"),
+      sb.from("accounts").select("id,name,type,number,balance,bill_due_day,pluggy_due_date,manual").order("name"),
       sb.from("items").select("id,connector_name,status,last_sync").order("created_at"),
       sb.from("rules").select("pattern,category_id"),
       sb.from("investments").select("id,item_id,name,code,type,subtype,issuer,balance,amount_original,amount_profit,due_date,rate,rate_type,last_twelve_months_rate,status").order("balance", { ascending: false }),
@@ -76,7 +81,7 @@ export default function FinanceApp() {
     for (let from = 0; ; from += 1000) {
       const { data, error } = await sb.from("transactions")
         .select("id,account_id,date,description,amount,pluggy_category,category_id,auto,transfer_with,pending")
-        .gte("date", IMPORT_START).order("date", { ascending: false }).range(from, from + 999);
+        .gte("date", (pf as Profile | null)?.import_start ?? "1900-01-01").order("date", { ascending: false }).range(from, from + 999);
       if (error) { setMsg({ t: error.message, err: true }); break; }
       all.push(...(data as Tx[]).map((t) => ({ ...t, amount: Number(t.amount) })));
       if (!data || data.length < 1000) break;
@@ -116,6 +121,12 @@ export default function FinanceApp() {
   const shiftMonth = (m: string, n: number) => { const x = new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1 + n, 1); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`; };
   const carryIn = (accId: string, m: string) => txs.filter((t) => t.account_id === accId && t.date.startsWith(m) && isCarry(t) && t.amount < 0).reduce((s, t) => s + t.amount, 0);
   const inbox = txs.filter((t) => !t.category_id && !isCarry(t));
+  // Início dos dados e do controle de saldo: vêm do seu cadastro; sem data marcada, do primeiro lançamento importado.
+  const firstTx = txs.reduce((m, t) => (t.date < m ? t.date : m), "9999-12-31");
+  const IMPORT_START = prof?.import_start ?? (firstTx === "9999-12-31" ? `${thisMonth()}-01` : `${firstTx.slice(0, 7)}-01`);
+  const BALANCE_START = prof?.balance_start ?? IMPORT_START;
+  const isOfx = prof ? prof.import_mode === "ofx" : !items.length;
+  const srcName = isOfx ? "arquivos OFX importados" : "integração com o banco";
   // Caixa = o que passou pela conta corrente. Fatura paga é saída; transferência entre contas minhas, investimento e rendimento ficam fora.
   const bankIds = new Set(accs.filter((a) => a.type !== "CREDIT").map((a) => a.id));
   const isFatura = (t: Tx) => catById[t.category_id ?? ""]?.name === "Pagamento de fatura" || (!!t.transfer_with && accById[t.transfer_with]?.type === "CREDIT");
@@ -266,10 +277,15 @@ export default function FinanceApp() {
   const lastSync = items.map((i) => i.last_sync).filter(Boolean).sort().pop();
 
   function Inbox() {
-    if (!items.length) return (<>
-      <h1>Bem-vindo</h1>
-      <p className="sub">Comece conectando seu banco. Os lançamentos da conta e do cartão vão aparecer aqui para você classificar.</p>
-      <button className="btn" onClick={() => setView("set")}>Conectar meu banco</button>
+    if (!items.length && !txs.length) return (<>
+      <h1>Bem-vindo{prof ? `, ${prof.first_name}` : ""}</h1>
+      {isOfx ? <>
+        <p className="sub">Comece importando o extrato da conta e a fatura do cartão em arquivo OFX. Os lançamentos vão aparecer aqui para você dizer para que foi cada um.</p>
+        <button className="btn" onClick={() => setView("acc")}>Importar meu primeiro arquivo</button>
+      </> : <>
+        <p className="sub">Comece conectando seu banco. Os lançamentos da conta e do cartão vão aparecer aqui para você classificar.</p>
+        <button className="btn" onClick={() => setView("set")}>Conectar meu banco</button>
+      </>}
     </>);
     const undoBtn = last && <button className="link" onClick={undo}>Desfazer &quot;{last.name}&quot;</button>;
     if (!inbox.length) return (<>
@@ -381,7 +397,7 @@ export default function FinanceApp() {
       {open > 0 && sel.length > 0 && (<ul className="list" style={{ marginTop: 10 }}>
         {sel.map((t) => <li key={t.id}><span className="d">{t.description}<span className="tag"> · {catById[t.category_id ?? ""]?.name ?? "A classificar"}</span></span><span className="v neg">{brl(t.amount)}</span></li>)}
       </ul>)}
-      <p className="src">{rows.length ? "Toque num dia para ver as compras. Cada dia mostra o total e a categoria principal." : `Nenhuma compra no cartão neste mês${lastCard && lastCard < `${month}-01` ? `: o banco mandou compras do cartão só até ${dm(lastCard)}` : ""}.`} Fonte: Nubank via integração · {rows.length} compras · data da compra; fatura paga e atraso ficam fora.</p>
+      <p className="src">{rows.length ? "Toque num dia para ver as compras. Cada dia mostra o total e a categoria principal." : `Nenhuma compra no cartão neste mês${lastCard && lastCard < `${month}-01` ? `: o banco mandou compras do cartão só até ${dm(lastCard)}` : ""}.`} Fonte: {srcName} · {rows.length} compras · data da compra; fatura paga e atraso ficam fora.</p>
     </section>);
   }
 
@@ -416,7 +432,7 @@ export default function FinanceApp() {
   }
 
   function Home() {
-    if (!items.length) return Inbox();
+    if (!items.length && !txs.length) return Inbox();
     const months: string[] = [];
     { const d = new Date(Number(month.slice(0, 4)), Number(month.slice(5)) - 1, 1); for (let i = 5; i >= 0; i--) { const x = new Date(d.getFullYear(), d.getMonth() - i, 1); months.push(`${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`); } }
     const counts = (t: Tx) => catById[t.category_id ?? ""]?.kind !== "ignore" && !isCarry(t);
@@ -494,7 +510,7 @@ export default function FinanceApp() {
           {cmp ? <Delta a={cardMonth} b={cardPrev} inverse /> : <span className="kpi-c">{cur.open ? "parcial" : "sem mês anterior"}</span>}
         </div>
       </section>
-      <p className="src">Fatura paga conta como saída da conta; transferências entre suas contas, investimentos e rendimentos ficam fora. Fonte: Nubank via integração · {nCash} lançamentos · até {dm(upTo)}.</p>
+      <p className="src">Fatura paga conta como saída da conta; transferências entre suas contas, investimentos e rendimentos ficam fora. Fonte: {srcName} · {nCash} lançamentos · até {dm(upTo)}.</p>
 
       <div className="g64">
         <section className="panel">
@@ -593,6 +609,14 @@ export default function FinanceApp() {
           </button>); })}
       </div>
 
+      {sel.id !== "INVEST" && (isOfx || accById[sel.id]?.manual) && (
+        <div className="ofx-bar">
+          <label className={`btn${busy ? " dis" : ""}`}>{busy ? "Importando…" : `Importar OFX em ${sel.name}`}
+            <input type="file" accept=".ofx,.OFX,application/x-ofx,application/ofx" hidden disabled={busy}
+              onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; const a = accById[sel.id]; if (f && a) importOfx(f, a); }} />
+          </label>
+          <span className="tag">{accById[sel.id]?.type === "CREDIT" ? "Fatura do cartão em OFX: baixe no app do banco, em Faturas > Exportar." : "Extrato da conta em OFX: baixe no app ou site do banco, em Extrato > Exportar."} Pode importar o mesmo período de novo: o que já estava não duplica.</span>
+        </div>)}
       {card && (<label className="due">Pagamento da fatura todo dia
         <input type="number" min={1} max={31} inputMode="numeric" placeholder="—" defaultValue={card.bill_due_day ?? ""} key={card.id}
           onBlur={(e) => { const v = e.target.value; if (String(card.bill_due_day ?? "") !== v) saveDueDay(card, v); }} />
@@ -712,6 +736,67 @@ export default function FinanceApp() {
     </>);
   }
 
+  async function importOfx(file: File, acc: Acc) {
+    setBusy(true); setMsg(null);
+    try {
+      const f = parseOfx(decodeOfx(await file.arrayBuffer()));
+      if (!f) { setMsg({ t: `"${file.name}" não parece um arquivo OFX. No app ou site do banco, exporte o extrato ou a fatura no formato OFX (às vezes aparece como "Money").`, err: true }); return; }
+      if (!f.txs.length) { setMsg({ t: `"${file.name}" é um OFX, mas não tem lançamentos no período. Confira as datas escolhidas no banco.`, err: true }); return; }
+      if (f.kind !== "unknown" && (f.kind === "card") !== (acc.type === "CREDIT")) {
+        setMsg({ t: `Esse arquivo é de ${f.kind === "card" ? "cartão de crédito" : "conta corrente"}, mas você escolheu "${acc.name}". Selecione ${f.kind === "card" ? "o cartão" : "a conta corrente"} no topo e importe de novo. Nada foi importado.`, err: true });
+        return;
+      }
+      const uid = me?.id ?? (await sb.auth.getUser()).data.user?.id;
+      if (!uid) { setMsg({ t: "Sua sessão expirou. Entre de novo e repita a importação.", err: true }); return; }
+      // Mesma compra no mesmo dia duas vezes são duas compras: a chave conta as repetições (regras.md, armadilha 1).
+      const seen = new Map<string, number>();
+      const rows = f.txs.map((t) => {
+        const base = t.fitid ? `f${t.fitid}` : `h${t.date}|${t.amount}|${normalize(t.description)}`;
+        const n = (seen.get(base) ?? 0) + 1; seen.set(base, n);
+        const cat = ruleMap.get(normalize(t.description));
+        return { id: `ofx-${acc.id}-${base}${n > 1 ? `#${n}` : ""}`.slice(0, 250), user_id: uid, account_id: acc.id, date: t.date, description: t.description,
+          amount: t.amount, category_id: cat ?? null, auto: !!cat, pending: false };
+      });
+      let added = 0;
+      for (let i = 0; i < rows.length; i += 500) {
+        const { data, error } = await sb.from("transactions").upsert(rows.slice(i, i + 500), { onConflict: "id", ignoreDuplicates: true }).select("id");
+        if (error) { setMsg({ t: `Não deu para gravar: ${error.message}`, err: true }); return; }
+        added += data?.length ?? 0;
+      }
+      const lastDate = f.txs.reduce((m, t) => (t.date > m ? t.date : m), "");
+      const prevLast = txs.filter((t) => t.account_id === acc.id).reduce((m, t) => (t.date > m ? t.date : m), "");
+      let balNote = "";
+      if (f.balance !== null && (f.balanceDate ?? lastDate) >= prevLast) {
+        const bal = acc.type === "CREDIT" ? Math.abs(f.balance) : f.balance;
+        await sb.from("accounts").update({ balance: bal, updated_at: new Date().toISOString() }).eq("id", acc.id);
+        balNote = ` Saldo atualizado pelo arquivo: ${brl(acc.type === "CREDIT" ? -bal : bal)}${f.balanceDate ? ` em ${dm(f.balanceDate)}` : ""}.`;
+      } else if (f.balance === null) balNote = " O arquivo não traz saldo; o saldo desta conta fica sem atualizar.";
+      await fetch("/api/transfers", { method: "POST" }).catch(() => null);
+      await load();
+      setMonth(lastDate.slice(0, 7)); setCalDay(0);
+      const dup = rows.length - added;
+      setMsg({ t: `${added} importado${added === 1 ? "" : "s"}${dup ? `, ${dup} já estava${dup === 1 ? "" : "m"} na base` : ""} em ${acc.name} (${dm(f.txs.reduce((m, t) => (t.date < m ? t.date : m), lastDate))} a ${dm(lastDate)}).${balNote}` });
+    } catch (e) {
+      setMsg({ t: `Não deu para ler "${file.name}": ${(e as Error).message}`, err: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function renameAcc(a: Acc, name: string) {
+    const n = name.trim().slice(0, 60);
+    if (!n || n === a.name) return;
+    const { error } = await sb.from("accounts").update({ name: n }).eq("id", a.id);
+    if (error) setMsg({ t: error.message, err: true });
+    else { setAccs((l) => l.map((x) => (x.id === a.id ? { ...x, name: n } : x))); setMsg({ t: `Conta renomeada para "${n}".` }); }
+  }
+  async function addAcc(type: "BANK" | "CREDIT") {
+    const uid = me?.id; if (!uid) return;
+    const name = type === "CREDIT" ? `Cartão de crédito ${accs.filter((a) => a.type === "CREDIT").length + 1}` : `Conta corrente ${accs.filter((a) => a.type !== "CREDIT").length + 1}`;
+    const row = { id: `man-${crypto.randomUUID()}`, user_id: uid, item_id: null, manual: true, name, type, balance: null };
+    const { error } = await sb.from("accounts").insert(row);
+    if (error) setMsg({ t: error.message, err: true }); else { await load(); setMsg({ t: `"${name}" criada. Troque o nome se quiser.` }); }
+  }
+
   async function signOut(scope: "local" | "global", next: string) {
     setBusy(true);
     await sb.auth.signOut({ scope });
@@ -755,6 +840,21 @@ export default function FinanceApp() {
           </form>)}
         <p className="src">Seus dados ficam guardados na nuvem: ao entrar de novo, em qualquer aparelho, tudo volta como estava.</p>
       </section>
+      {isOfx && (<>
+        <h2>Suas contas</h2>
+        <p className="sub">Os lançamentos chegam pelos arquivos OFX que você importa em Contas e lançamentos. Toque no nome para trocar.</p>
+        <ul className="list">{accs.map((a) => (
+          <li key={a.id}>
+            <input type="text" className="acc-n" defaultValue={a.name} aria-label={`Nome da conta ${a.name}`} onBlur={(e) => renameAcc(a, e.target.value)} />
+            <span className="tag">{a.type === "CREDIT" ? "Cartão de crédito" : "Conta corrente"}</span>
+          </li>))}
+        </ul>
+        <div className="row" style={{ justifyContent: "flex-start" }}>
+          <button className="btn ghost" onClick={() => addAcc("BANK")}>+ Conta corrente</button>
+          <button className="btn ghost" onClick={() => addAcc("CREDIT")}>+ Cartão de crédito</button>
+        </div>
+      </>)}
+      {!isOfx && <>
       <h2>Bancos conectados</h2>
       {!items.length && <p className="sub">Nenhum banco conectado ainda.</p>}
       {items.map((i) => (
@@ -773,6 +873,7 @@ export default function FinanceApp() {
           <button className="btn ghost" disabled={busy || !manualId.trim()} onClick={() => saveItem(manualId.trim())}>Adicionar</button>
         </div>
       </details>
+      </>}
 
       <h2>Transferências entre contas</h2>
       <p className="sub">Pagamento de fatura, aplicações, resgates e transferências entre suas contas são marcados sozinhos como <b>Transferência entre contas</b> e não contam como gasto nem receita. Isso roda a cada atualização. Lançamentos que você classificou à mão não são alterados.</p>
@@ -802,6 +903,7 @@ export default function FinanceApp() {
   }
 
   const tabs: [View, string][] = [["home", "O mês"], ["inbox", "Classificar"], ["acc", "Contas e lançamentos"], ["sum", "Categorias"], ["inv", "Investimentos"], ["set", "Ajustes"]];
+  const shownTabs = tabs.filter(([v]) => v !== "inv" || !prof || prof.has_investments || invs.length > 0);
 
   return (
     <>
@@ -809,7 +911,7 @@ export default function FinanceApp() {
         <header className="hd">
           <div>
             <span className="hd-k">Controle financeiro</span>
-            <div className="hd-t">Olá, João</div>
+            <div className="hd-t">Olá{prof ? `, ${prof.first_name.split(" ")[0]}` : ""}</div>
             <span className="hd-s">{new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })} (Brasília) · {monthName(thisMonth()).split(" ")[0]} {isOpen(thisMonth()) ? "ainda está aberto" : "fechado"} · conta até {dm(lastBankDay)}{lastSync ? ` · banco lido ${new Date(lastSync).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}` : ""}</span>
           </div>
           {items.length > 0 && <button className="btn ghost" onClick={syncNow} disabled={busy}>{busy ? "Atualizando…" : "Atualizar do banco"}</button>}
@@ -821,7 +923,7 @@ export default function FinanceApp() {
         </main>
       </div>
       <nav className="tabs" role="tablist">
-        {tabs.map(([v, label]) => (
+        {shownTabs.map(([v, label]) => (
           <button key={v} role="tab" aria-selected={view === v} onClick={() => { setView(v); setLast(null); window.scrollTo(0, 0); }}>
             {label}{v === "inbox" && inbox.length > 0 && <span className="badge">{inbox.length}</span>}
           </button>))}

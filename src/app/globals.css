@@ -184,3 +184,14 @@ body{font-family:var(--b)}
 .usr-b{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .usr-pw{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
 .usr-pw input{flex:1;min-width:180px;font-size:16px;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:4px 12px}
+.lg-2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.lg-f{border:1px solid var(--line);border-radius:12px;padding:8px 12px 10px;margin:10px 0;display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center}
+.lg-f legend{font-size:13px;font-weight:700;padding:0 4px}
+.lg-f label{display:flex;gap:6px;align-items:center;font-size:15px}
+.lg-w{background:var(--amb-s);border-radius:10px;padding:8px 10px;color:var(--ink)}
+.login select{font-size:16px;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:4px 12px;width:100%}
+.login input[type=text]{width:100%}
+.ofx-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:4px 0 12px}
+.ofx-bar .btn{display:inline-flex;align-items:center;cursor:pointer}
+.ofx-bar .btn.dis{opacity:.5;cursor:wait}
+.acc-n{font-size:15px;font-weight:600;min-height:38px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:2px 10px;width:100%}

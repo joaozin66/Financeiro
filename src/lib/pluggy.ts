@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { normalize, IMPORT_START } from "./text";
+import { normalize } from "./text";
 import { detectTransfers } from "./transfers";
 
 const BASE = "https://api.pluggy.ai";
@@ -106,6 +106,8 @@ export async function syncUser(db: SupabaseClient, userId: string) {
   const { data: rules } = await db.from("rules").select("pattern,category_id").eq("user_id", userId);
   const ruleMap = new Map((rules ?? []).map((r) => [r.pattern, r.category_id as string]));
   let added = 0;
+  const { data: pf } = await db.from("profiles").select("import_start").eq("user_id", userId).maybeSingle();
+  const IMPORT_START: string = (pf?.import_start as string | null) ?? "1900-01-01";
 
   for (const item of items ?? []) {
     const info = await get<PItem>(key, `/items/${encodeURIComponent(item.id)}`);
