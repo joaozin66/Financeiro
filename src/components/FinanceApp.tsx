@@ -19,7 +19,6 @@ const INV_SUB: Record<string, string> = { TREASURY: "Tesouro Direto", CDB: "CDB"
 const INV_COLOR: Record<string, string> = { FIXED_INCOME: "#2e6f8e", EQUITY: "#c2185b", ETF: "#7a5195", MUTUAL_FUND: "#ffa600", SECURITY: "#1f9e89", COE: "#ef5675", OTHER: "#9aa6b2" };
 const pct = (v: number | null) => (v === null || v === undefined ? "–" : `${(Math.abs(v) < 1 && v !== 0 ? v * 100 : v).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%`);
 type Rule = { pattern: string; category_id: string };
-type Rec = { id: string; pattern: string; label: string; account_id: string | null; category_id: string | null; amount: number; day: number; start_month: string; installments: number | null; ended_month: string | null };
 
 const brl = (v: number) => v.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const day = (s: string) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d).toLocaleDateString("pt-BR", { day: "2-digit", month: "short" }); };
@@ -53,8 +52,6 @@ export default function FinanceApp() {
   const [scope, setScope] = useState<"all" | "bank" | "card">("all");
   const [q, setQ] = useState("");
   const [calDay, setCalDay] = useState(0);
-  const [recs, setRecs] = useState<Rec[]>([]);
-  const [recEdit, setRecEdit] = useState<{ id: string; mode: "open" | "n"; n: string } | null>(null);
   const [similar, setSimilar] = useState(true);
   const [last, setLast] = useState<{ ids: string[]; name: string } | null>(null);
   const [token, setToken] = useState<string | null>(null);
@@ -64,8 +61,6 @@ export default function FinanceApp() {
   const [newCat, setNewCat] = useState({ name: "", kind: "expense" as Cat["kind"], color: "#2e6f8e" });
 
   const load = useCallback(async () => {
-    const rc = await sb.from("recurrences").select("id,pattern,label,account_id,category_id,amount,day,start_month,installments,ended_month").order("day");
-    setRecs(((rc.data as Rec[]) ?? []).map((x) => ({ ...x, amount: Number(x.amount) })));
     const [c, a, i, r, iv, sn] = await Promise.all([
       sb.from("categories").select("id,name,color,kind").order("name"),
       sb.from("accounts").select("id,name,type,number,balance,bill_due_day,pluggy_due_date").order("name"),
@@ -118,52 +113,6 @@ export default function FinanceApp() {
   const shiftMonth = (m: string, n: number) => { const x = new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1 + n, 1); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`; };
   const carryIn = (accId: string, m: string) => txs.filter((t) => t.account_id === accId && t.date.startsWith(m) && isCarry(t) && t.amount < 0).reduce((s, t) => s + t.amount, 0);
   const inbox = txs.filter((t) => !t.category_id && !isCarry(t));
-  // Recorrentes informados por você: parcela k de N, ou até segunda ordem.
-  const monthsDiff = (a: string, b: string) => (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) * 12 + Number(b.slice(5)) - Number(a.slice(5));
-  const recOf = (t: Tx) => recs.find((r) => r.account_id === t.account_id && r.pattern === normalize(t.description));
-  const recAt = (r: Rec, m: string) => {
-    const k = monthsDiff(r.start_month, m) + 1;
-    const active = k >= 1 && (r.installments === null || k <= r.installments) && (!r.ended_month || m <= r.ended_month);
-    const hit = txs.filter((t) => t.account_id === r.account_id && t.date.startsWith(m) && normalize(t.description) === r.pattern && !isCarry(t));
-    const d = Math.min(r.day, Number(monthEnd(m).slice(8)));
-    return { k, active, hit, date: `${m}-${String(d).padStart(2, "0")}` };
-  };
-  const recText = (r: Rec, m: string) => { const { k } = recAt(r, m); return r.installments === null ? "todo mês, até segunda ordem" : `parcela ${Math.min(Math.max(k, 1), r.installments)} de ${r.installments} · termina em ${monthName(shiftMonth(r.start_month, r.installments - 1))}`; };
-
-  function startRec(t: Tx) {
-    const m = /(\d{1,2})\s*\/\s*(\d{1,2})/.exec(t.description);
-    setRecEdit({ id: t.id, mode: m ? "n" : "open", n: m ? m[2] : "" });
-  }
-  async function saveRec(t: Tx) {
-    if (!recEdit) return;
-    const parc = /(\d{1,2})\s*\/\s*(\d{1,2})/.exec(t.description);
-    const n = recEdit.mode === "n" ? Math.max(1, Math.round(Number(recEdit.n) || 0)) : null;
-    if (recEdit.mode === "n" && !n) { setMsg({ t: "Informe quantas parcelas são.", err: true }); return; }
-    const m = t.date.slice(0, 7);
-    // Se a descrição diz "7/10", a primeira parcela foi 6 meses antes deste lançamento.
-    const start = n && parc && Number(parc[2]) === n ? shiftMonth(m, -(Number(parc[1]) - 1)) : m;
-    const row = { pattern: normalize(t.description), label: t.description.replace(/\s*\d{1,2}\s*\/\s*\d{1,2}\s*$/, "").trim(), account_id: t.account_id, category_id: t.category_id, amount: t.amount, day: Number(t.date.slice(8, 10)), start_month: start, installments: n };
-    const { data, error } = await sb.from("recurrences").insert(row).select("id").single();
-    if (error) { setMsg({ t: error.message, err: true }); return; }
-    setRecs((l) => [...l, { ...row, id: data.id as string, ended_month: null }]);
-    setRecEdit(null);
-    setMsg({ t: `"${row.label}" marcado como recorrente: ${n ? `${n} parcelas, até ${monthName(shiftMonth(start, n - 1))}` : "até segunda ordem"}.` });
-  }
-  async function stopRec(r: Rec) {
-    const m = thisMonth();
-    // Se já caiu neste mês, vale até este mês; senão, para antes dele.
-    const end = recAt(r, m).hit.length ? m : shiftMonth(m, -1);
-    const { error } = await sb.from("recurrences").update({ ended_month: end }).eq("id", r.id);
-    if (error) { setMsg({ t: error.message, err: true }); return; }
-    setRecs((l) => l.map((x) => (x.id === r.id ? { ...x, ended_month: end } : x)));
-    setMsg({ t: `"${r.label}" não é mais recorrente a partir de ${monthName(shiftMonth(end, 1))}.` });
-  }
-  async function delRec(r: Rec) {
-    const { error } = await sb.from("recurrences").delete().eq("id", r.id);
-    if (error) { setMsg({ t: error.message, err: true }); return; }
-    setRecs((l) => l.filter((x) => x.id !== r.id));
-    setMsg({ t: `Marcação de recorrente removida de "${r.label}".` });
-  }
   // Caixa = o que passou pela conta corrente. Fatura paga é saída; transferência entre contas minhas, investimento e rendimento ficam fora.
   const bankIds = new Set(accs.filter((a) => a.type !== "CREDIT").map((a) => a.id));
   const isFatura = (t: Tx) => catById[t.category_id ?? ""]?.name === "Pagamento de fatura" || (!!t.transfer_with && accById[t.transfer_with]?.type === "CREDIT");
@@ -433,33 +382,6 @@ export default function FinanceApp() {
     </section>);
   }
 
-  function RecPanel() {
-    const list = recs.map((r) => ({ r, ...recAt(r, month) })).filter((x) => x.active).sort((a, b) => a.date.localeCompare(b.date));
-    const open = isOpen(month);
-    const done = list.filter((x) => x.hit.length), todo = list.filter((x) => !x.hit.length);
-    const sumDone = done.reduce((s, x) => s + x.hit.reduce((a, t) => a + t.amount, 0), 0);
-    const sumTodo = todo.reduce((s, x) => s + x.r.amount, 0);
-    return (<section className="panel">
-      <span className="sec">Recorrentes e parcelas do mês</span>
-      {!list.length ? <div className="empty">Nenhum pagamento marcado como recorrente. Em Contas e lançamentos, toque em &quot;↻ marcar como recorrente&quot; na linha.</div> : (<>
-        <ul className="list">{list.map(({ r, hit, date }) => (
-          <li key={r.id}>
-            <span className="d">{r.label}<span className="tag"> · {accLabel(r.account_id ?? "")} · {recText(r, month)}</span></span>
-            <span className={`v ${(hit.length ? hit.reduce((a, t) => a + t.amount, 0) : r.amount) < 0 ? "neg" : "pos"}`}>
-              {hit.length ? brl(hit.reduce((a, t) => a + t.amount, 0)) : <>{open ? <i className="rec-est">estimado</i> : null}{brl(r.amount)}</>}
-            </span>
-            <span className="tag">{hit.length ? `caiu em ${dm(hit[0].date)}` : open ? `previsto para ${dm(date)}` : "não caiu neste mês"}</span><span />
-          </li>))}
-        </ul>
-        <div className="cards3">
-          <div><span>Já caiu</span><b className={sumDone < 0 ? "neg" : "pos"}>{brl(sumDone)}</b></div>
-          {open && <div><span>Ainda vai cair (estimado)</span><b className={sumTodo < 0 ? "neg" : "pos"}>{brl(sumTodo)}</b></div>}
-        </div>
-      </>)}
-      <p className="src">Recorrência informada por você. O que ainda não caiu entra pelo valor da última vez, no mesmo dia: é estimativa, não lançamento.</p>
-    </section>);
-  }
-
   function Summary() {
     const m = txs.filter((t) => t.date.startsWith(month) && catById[t.category_id ?? ""]?.kind !== "ignore" && !isCarry(t) && inScope(t));
     const inc = m.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
@@ -597,8 +519,7 @@ export default function FinanceApp() {
         </section>
       </div>
 
-      <div className="g55">
-        {RecPanel()}
+      <div className="g55 one">
         <section className="panel">
           <span className="sec">Suas contas hoje</span>
           <h3 className="dash-t">Patrimônio: {brl(total + invTotal - cardDebt)}</h3>
@@ -699,16 +620,6 @@ export default function FinanceApp() {
                   <optgroup key={k} label={label}>{cats.filter((c) => c.kind === k).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</optgroup>))}
               </select>
               {isXferCat(t.category_id) && sel.id !== "INVEST" && <XferTo t={t} value={t.transfer_with ?? ""} onPick={(v) => linkTransfer(t, v)} />}
-              {sel.id !== "INVEST" && !isXferCat(t.category_id) && (() => { const r = recOf(t); return r
-                ? <span className="rec-on">↻ {recText(r, t.date.slice(0, 7))}{r.ended_month ? ` · parado em ${monthName(r.ended_month)}` : ""} <button className="link rec-l" onClick={() => (r.ended_month ? delRec(r) : stopRec(r))}>{r.ended_month ? "remover" : "parar"}</button></span>
-                : recEdit?.id === t.id
-                  ? <span className="rec-f">
-                      <label><input type="radio" checked={recEdit.mode === "open"} onChange={() => setRecEdit({ ...recEdit, mode: "open" })} /> Até segunda ordem</label>
-                      <label><input type="radio" checked={recEdit.mode === "n"} onChange={() => setRecEdit({ ...recEdit, mode: "n" })} /> Parcelas:</label>
-                      <input type="number" min={1} max={120} value={recEdit.n} aria-label="Número de parcelas" onChange={(e) => setRecEdit({ ...recEdit, mode: "n", n: e.target.value })} />
-                      <button className="link rec-l" onClick={() => saveRec(t)}>Salvar</button><button className="link rec-l" onClick={() => setRecEdit(null)}>Cancelar</button>
-                    </span>
-                  : <button className="link rec-l" onClick={() => startRec(t)}>↻ marcar como recorrente</button>; })()}
             </span>
             <span className="n pos">{t.amount > 0 ? brl(t.amount) : ""}</span>
             <span className="n neg">{t.amount < 0 ? brl(t.amount) : ""}</span>

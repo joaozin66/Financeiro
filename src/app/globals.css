@@ -158,11 +158,6 @@ body{font-family:var(--b)}
 .cal-v{font-family:var(--m);font-size:12.5px;color:var(--neg);white-space:nowrap}
 .cal-c{font-size:11px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .pend{font-style:normal;font-size:11px;font-weight:700;color:var(--amb);background:var(--amb-s);border-radius:6px;padding:1px 6px;margin-right:6px}
-.rec-l{font-size:12px;min-height:24px;margin-right:8px}
-.rec-on{font-size:12px;color:var(--accent);white-space:normal}
-.rec-f{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px}
-.rec-f input[type=number]{width:60px;min-height:28px;border:1px solid var(--line);border-radius:6px;padding:0 6px;background:var(--surface);color:var(--ink)}
-.rec-est{font-style:normal;font-size:10px;font-weight:700;color:var(--amb);background:var(--amb-s);border-radius:6px;padding:1px 5px;margin-right:6px;font-family:var(--b)}
 /* painel: hierarquia (dashboard-designer + visual-de-painel) */
 .dash-top{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;margin:4px 0 12px}
 .dash-h{font-size:24px;font-weight:700;letter-spacing:-.02em;margin:2px 0 0;line-height:1.2}
@@ -181,3 +176,4 @@ body{font-family:var(--b)}
 @media (max-width:1000px){.kpis{grid-template-columns:repeat(3,1fr)}.kpi.hero{grid-column:1/-1}}
 @media (max-width:760px){.g64,.g55{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(2,minmax(150px,1fr))}.dash-f{align-items:flex-start}.dash-h{font-size:20px}}
 .app.wide{max-width:1200px}
+.g55.one{grid-template-columns:1fr}
