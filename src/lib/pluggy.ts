@@ -128,7 +128,9 @@ export async function syncUser(db: SupabaseClient, userId: string) {
 
     for (const acc of accounts.results) {
       // Compras pendentes (ainda não lançadas na fatura) também entram, para você classificar logo.
-      const txs = (await allTransactions(key, acc.id, isoDay(from))).filter((t) => t.date.slice(0, 10) >= IMPORT_START);
+      // Parcelas futuras (datas depois de hoje) ficam fora: ainda não aconteceram.
+      const today = isoDay(new Date(Date.now() + 864e5));
+      const txs = (await allTransactions(key, acc.id, isoDay(from))).filter((t) => t.date.slice(0, 10) >= IMPORT_START && t.date.slice(0, 10) <= today);
       const returned = new Set(txs.map((t) => t.id));
       // Pendentes que o banco não devolve mais: viraram lançamento definitivo (com outro id) ou foram canceladas.
       const { data: pend } = await db.from("transactions").select("id,date,description,amount,category_id,auto,transfer_with")
