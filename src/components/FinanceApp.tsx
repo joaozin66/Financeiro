@@ -52,6 +52,8 @@ export default function FinanceApp() {
   const [scope, setScope] = useState<"all" | "bank" | "card">("all");
   const [q, setQ] = useState("");
   const [calDay, setCalDay] = useState(0);
+  const [me, setMe] = useState<{ email: string; created: string; last: string } | null>(null);
+  const [pw, setPw] = useState({ a: "", b: "", open: false });
   const [similar, setSimilar] = useState(true);
   const [last, setLast] = useState<{ ids: string[]; name: string } | null>(null);
   const [token, setToken] = useState<string | null>(null);
@@ -61,6 +63,7 @@ export default function FinanceApp() {
   const [newCat, setNewCat] = useState({ name: "", kind: "expense" as Cat["kind"], color: "#2e6f8e" });
 
   const load = useCallback(async () => {
+    sb.auth.getUser().then(({ data }) => { const u = data.user; if (u) setMe({ email: u.email ?? "", created: u.created_at, last: u.last_sign_in_at ?? "" }); });
     const [c, a, i, r, iv, sn] = await Promise.all([
       sb.from("categories").select("id,name,color,kind").order("name"),
       sb.from("accounts").select("id,name,type,number,balance,bill_due_day,pluggy_due_date").order("name"),
@@ -709,9 +712,49 @@ export default function FinanceApp() {
     </>);
   }
 
+  async function signOut(scope: "local" | "global", next: string) {
+    setBusy(true);
+    await sb.auth.signOut({ scope });
+    window.location.href = next;
+  }
+  async function changePw(e: React.FormEvent) {
+    e.preventDefault();
+    if (pw.a.length < 8) { setMsg({ t: "A senha nova precisa ter pelo menos 8 caracteres.", err: true }); return; }
+    if (pw.a !== pw.b) { setMsg({ t: "As duas senhas não são iguais.", err: true }); return; }
+    setBusy(true);
+    const { error } = await sb.auth.updateUser({ password: pw.a });
+    setBusy(false);
+    if (error) setMsg({ t: `Não deu para trocar a senha: ${error.message}`, err: true });
+    else { setPw({ a: "", b: "", open: false }); setMsg({ t: "Senha trocada. Use a nova senha da próxima vez que entrar." }); }
+  }
+  const dt = (iso: string) => (iso ? new Date(iso).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—");
+
   function Settings() {
     return (<>
       <h1>Ajustes</h1>
+      <section className="panel usr">
+        <span className="sec">Sua conta</span>
+        <div className="usr-h">
+          <span className="usr-a" aria-hidden>{(me?.email ?? "?").slice(0, 1).toUpperCase()}</span>
+          <div>
+            <div className="usr-e">{me?.email ?? "Carregando…"}</div>
+            <div className="tag">Conectado neste aparelho · último acesso {dt(me?.last ?? "")} · conta criada em {dt(me?.created ?? "").slice(0, 10)}</div>
+          </div>
+        </div>
+        <div className="usr-b">
+          <button className="btn ghost" disabled={busy} onClick={() => signOut("local", "/login?saiu=1")}>Sair</button>
+          <button className="btn ghost" disabled={busy} onClick={() => signOut("local", "/login?trocar=1")}>Entrar com outra conta</button>
+          <button className="btn ghost" disabled={busy} onClick={() => setPw({ ...pw, open: !pw.open })}>Trocar senha</button>
+          <button className="link" disabled={busy} onClick={() => signOut("global", "/login?saiu=todos")}>Sair de todos os aparelhos</button>
+        </div>
+        {pw.open && (
+          <form className="usr-pw" onSubmit={changePw}>
+            <input type="password" autoComplete="new-password" placeholder="Senha nova (mín. 8)" value={pw.a} onChange={(e) => setPw({ ...pw, a: e.target.value })} />
+            <input type="password" autoComplete="new-password" placeholder="Repita a senha nova" value={pw.b} onChange={(e) => setPw({ ...pw, b: e.target.value })} />
+            <button className="btn" disabled={busy}>Salvar senha</button>
+          </form>)}
+        <p className="src">Seus dados ficam guardados na nuvem: ao entrar de novo, em qualquer aparelho, tudo volta como estava.</p>
+      </section>
       <h2>Bancos conectados</h2>
       {!items.length && <p className="sub">Nenhum banco conectado ainda.</p>}
       {items.map((i) => (
@@ -755,8 +798,6 @@ export default function FinanceApp() {
         <button className="btn">Adicionar</button>
       </form>
 
-      <h2>Conta</h2>
-      <button className="btn ghost" onClick={async () => { await sb.auth.signOut(); window.location.href = "/login"; }}>Sair</button>
     </>);
   }
 

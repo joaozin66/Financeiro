@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 
 export default function Login() {
@@ -8,6 +8,11 @@ export default function Login() {
   const [pass, setPass] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ t: string; err?: boolean } | null>(null);
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    const t = q.get("saiu") === "todos" ? "Você saiu da conta em todos os aparelhos." : q.get("saiu") ? "Você saiu da conta. Para voltar, entre com seu email e senha." : q.get("trocar") ? "Entre com a outra conta." : "";
+    if (t) { const id = setTimeout(() => setMsg({ t }), 0); return () => clearTimeout(id); }
+  }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
