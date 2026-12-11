@@ -510,80 +510,105 @@ export default function FinanceApp() {
     const top = Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 5);
     const short = (m: string) => monthName(m).split(" ")[0].slice(0, 3);
     const nCash = txs.filter((t) => t.date.startsWith(month) && isCash(t)).length;
+    const mLabel = monthName(month).split(" ")[0].replace(/^./, (c) => c.toUpperCase());
+    const prevName = monthName(prev.m).split(" ")[0];
+    const cmp = !cur.open && !prev.open && `${prev.m}-01` >= IMPORT_START;
+    const sobra = cur.inc - cur.out, sobraPrev = prev.inc - prev.out;
+    const pct = (a: number, b: number) => (b ? Math.round(((a - b) / b) * 100) : null);
+    const upTo = lastBankDay < monthEnd(month) ? lastBankDay : monthEnd(month);
+    // saldo da conta corrente no começo e no fim do mês (controlado a partir de novembro/2026)
+    const bt = txs.filter((t) => bankIds.has(t.account_id));
+    const since = (d: string) => bt.filter((t) => t.date >= d).reduce((s, t) => s + t.amount, 0);
+    const startD = `${month}-01`, endD = `${shiftMonth(month, 1)}-01`;
+    const tracked = startD >= BALANCE_START;
+    const opening = total - since(startD), closing = total - since(endD);
+    const cardMonth = txs.filter((t) => t.date.startsWith(month) && isCard(t) && t.amount < 0 && counts(t)).reduce((s, t) => s + t.amount, 0);
+    const cardPrev = txs.filter((t) => t.date.startsWith(prev.m) && isCard(t) && t.amount < 0 && counts(t)).reduce((s, t) => s + t.amount, 0);
+    const headline = cur.open
+      ? `${mLabel} até ${dm(upTo)}: ${sobra >= 0 ? "sobraram" : "faltaram"} ${brl(Math.abs(sobra))} na conta`
+      : `${mLabel} fechou com ${sobra >= 0 ? "sobra" : "falta"} de ${brl(Math.abs(sobra))} na conta`;
+    const topCat = top[0] ? catById[top[0][0]]?.name ?? "Sem categoria" : "";
+    const peak = stats.filter((x) => `${x.m}-01` >= IMPORT_START).sort((x, y) => y.out - x.out)[0];
+    const Delta = ({ a, b, inverse }: { a: number; b: number; inverse?: boolean }) => { const d = pct(Math.abs(a), Math.abs(b)); if (d === null) return <span className="kpi-c">sem mês anterior</span>; const bad = inverse ? d > 0 : d < 0; return <span className={`kpi-c ${bad ? "neg" : "pos"}`}>{d > 0 ? "▲" : d < 0 ? "▼" : "="} {d > 0 ? "+" : ""}{d}% vs. {prevName}</span>; };
+    const invTotal = invs.filter((v) => v.status !== "TOTAL_WITHDRAWAL").reduce((s, v) => s + (v.balance ?? 0), 0);
+    const cardDebt = cards.reduce((s, a) => s + Math.abs(Number(a.balance) || 0), 0);
     return (<>
-      <div className="row"><h1 style={{ margin: 0 }}>{monthName(month).split(" ")[0][0].toUpperCase() + monthName(month).split(" ")[0].slice(1)} {cur.open ? "· aberto" : "· fechado"}</h1><MonthPick /></div>
-      <div className="grid2" style={{ marginTop: 6 }}>
-        <section className="panel">
-          <span className="sec">Caixa da conta corrente</span>
-          <div className="big"><span className={cur.inc - cur.out < 0 ? "neg" : "pos"}>{brl(cur.inc - cur.out)}</span></div>
-          <p className="tag">{cur.open ? `Sobrou até ${dm(lastBankDay)}; o mês ainda está aberto.` : "Quanto sobrou na conta no mês."}</p>
-          <div className="cards3">
-            <div><span>Entrou na conta</span><b className="pos">{brl(cur.inc)}</b></div>
-            <div><span>Saiu da conta</span><b className="neg">{brl(-cur.out)}</b></div>
-            {delta !== null && <div><span>Saída vs. {monthName(prev.m).split(" ")[0]}</span><b className={delta > 0 ? "neg" : "pos"}>{`${delta > 0 ? "+" : ""}${delta}%`}</b></div>}
-          </div>
-          <p className="src">Fatura paga conta como saída; transferências entre suas contas, investimentos e rendimentos ficam fora. Fonte: Nubank via integração · {nCash} lançamentos · até {dm(lastBankDay < monthEnd(month) ? lastBankDay : monthEnd(month))}</p>
-          {(() => {
-            const bankIds = new Set(banks.map((a) => a.id));
-            const bt = txs.filter((t) => bankIds.has(t.account_id));
-            const since = (d: string) => bt.filter((t) => t.date >= d).reduce((s, t) => s + t.amount, 0);
-            const start = `${month}-01`;
-            if (start < BALANCE_START) return (
-              <div className="card" style={{ margin: "12px 0 0" }}><span className="tag">Saldo da conta corrente: controlado a partir de novembro/2026</span></div>);
-            const opening = total - since(start);
-            const next = new Date(Number(month.slice(0, 4)), Number(month.slice(5)), 1);
-            const end = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}-01`;
-            const closing = total - since(end);
-            return (<div className="cards3" style={{ marginTop: 12 }}>
-              <div><span>Saldo inicial{start === BALANCE_START ? " (01/11)" : ""}</span><b>{brl(opening)}</b></div>
-              <div><span>Saldo final</span><b>{brl(closing)}</b></div>
-            </div>);
-          })()}
-          {inbox.length > 0 && (
-            <div className="card row" style={{ margin: "12px 0 0" }}>
-              <span><b>{inbox.length}</b> sem categoria{suggested.length ? `, ${suggested.length} com sugestão` : ""}</span>
-              <button className="btn" onClick={() => setView("inbox")}>Classificar</button>
-            </div>)}
-        </section>
-        {RecPanel()}
+      <div className="dash-top">
+        <div><span className="sec">O mês · caixa da conta corrente</span><h1 className="dash-h">{headline}</h1></div>
+        <div className="dash-f"><MonthPick /><span className="tag">{cur.open ? `aberto · dados até ${dm(upTo)}` : "fechado"}</span></div>
+      </div>
+      {inbox.length > 0 && (
+        <div className="dash-alert row">
+          <span><b>{inbox.length}</b> lançamento{inbox.length > 1 ? "s" : ""} sem categoria{suggested.length ? `, ${suggested.length} com sugestão` : ""}: os números abaixo ficam mais certos quando você classifica.</span>
+          <button className="btn" onClick={() => setView("inbox")}>Classificar</button>
+        </div>)}
+      <section className="kpis" aria-label="Indicadores do mês">
+        <div className="kpi hero">
+          <span className="kpi-l">Sobrou na conta</span>
+          <b className={`kpi-v ${sobra < 0 ? "neg" : "pos"}`}>{brl(sobra)}</b>
+          {cmp ? <span className={`kpi-c ${sobra >= sobraPrev ? "pos" : "neg"}`}>{sobra >= sobraPrev ? "▲" : "▼"} {brl(sobra - sobraPrev)} vs. {prevName}</span> : <span className="kpi-c">{cur.open ? "mês aberto: sem comparação" : "sem mês anterior"}</span>}
+        </div>
+        <div className="kpi">
+          <span className="kpi-l">Entrou na conta</span>
+          <b className="kpi-v pos">{brl(cur.inc)}</b>
+          {cmp ? <Delta a={cur.inc} b={prev.inc} /> : <span className="kpi-c">{cur.open ? "parcial" : "sem mês anterior"}</span>}
+        </div>
+        <div className="kpi">
+          <span className="kpi-l">Saiu da conta</span>
+          <b className="kpi-v neg">{brl(-cur.out)}</b>
+          {cmp ? <Delta a={cur.out} b={prev.out} inverse /> : <span className="kpi-c">{cur.open ? "parcial" : "sem mês anterior"}</span>}
+        </div>
+        <div className="kpi">
+          <span className="kpi-l">{tracked ? (cur.open ? "Saldo da conta hoje" : "Saldo no fim do mês") : "Saldo da conta"}</span>
+          <b className={`kpi-v ${tracked && closing < 0 ? "neg" : ""}`}>{tracked ? brl(closing) : "—"}</b>
+          <span className="kpi-c">{tracked ? `começou o mês com ${brl(opening)}` : "controlado a partir de novembro/2026"}</span>
+        </div>
+        <div className="kpi">
+          <span className="kpi-l">Gasto no cartão (por compra)</span>
+          <b className="kpi-v neg">{brl(cardMonth)}</b>
+          {cmp ? <Delta a={cardMonth} b={cardPrev} inverse /> : <span className="kpi-c">{cur.open ? "parcial" : "sem mês anterior"}</span>}
+        </div>
+      </section>
+      <p className="src">Fatura paga conta como saída da conta; transferências entre suas contas, investimentos e rendimentos ficam fora. Fonte: Nubank via integração · {nCash} lançamentos · até {dm(upTo)}.</p>
+
+      <div className="g64">
         <section className="panel">
           <span className="sec">Entrou e saiu da conta, 6 meses</span>
+          <h3 className="dash-t">{peak ? `Maior saída: ${monthName(peak.m).split(" ")[0]}, ${brl(-peak.out)}` : "Sem dados nos últimos meses"}</h3>
           <div className="chart" role="img" aria-label="Entradas e saídas dos últimos 6 meses">
-            {stats.map((s) => (
-              <div className={`col${s.open ? " open" : ""}`} key={s.m} title={`${monthName(s.m)}${s.open ? " (aberto)" : ""}: entrou ${brl(s.inc)}, saiu ${brl(-s.out)}`}>
-                <div className="bars"><i className="in" style={{ height: `${(s.inc / maxV) * 100}%` }} /><i className="out" style={{ height: `${(s.out / maxV) * 100}%` }} /></div>
-                <span className={s.m === month ? "now" : ""}>{short(s.m)}</span>
+            {stats.map((x) => (
+              <div className={`col${x.open ? " open" : ""}`} key={x.m} title={`${monthName(x.m)}${x.open ? " (aberto)" : ""}: entrou ${brl(x.inc)}, saiu ${brl(-x.out)}`}>
+                <div className="bars"><i className="in" style={{ height: `${(x.inc / maxV) * 100}%` }} /><i className="out" style={{ height: `${(x.out / maxV) * 100}%` }} /></div>
+                <span className={x.m === month ? "now" : ""}>{short(x.m)}</span>
               </div>))}
           </div>
-          <div className="legend"><span><i className="in" />Entrou</span><span><i className="out" />Saiu</span><span>Topo do gráfico: {brl(maxV)}</span>{stats.some((x) => x.open) && <span>Barra clara: mês aberto</span>}</div>
+          <div className="legend"><span><i className="in" />Entrou</span><span><i className="out" />Saiu</span><span>Topo: {brl(maxV)}</span>{stats.some((x) => x.open) && <span>Barra clara: mês aberto</span>}</div>
           <p className="src">Antes de {dm(IMPORT_START)}/{IMPORT_START.slice(0, 4)} não há dados importados.</p>
         </section>
         <section className="panel">
-          {(() => {
-            const invTotal = invs.filter((v) => v.status !== "TOTAL_WITHDRAWAL").reduce((s, v) => s + (v.balance ?? 0), 0);
-            const cardDebt = cards.reduce((s, a) => s + Math.abs(Number(a.balance) || 0), 0);
-            return (<>
-              <div className="row"><span className="tag">Patrimônio (contas + investimentos − faturas)</span><b>{brl(total + invTotal - cardDebt)}</b></div>
-              <h3 className="acch">Conta corrente <b>{brl(total)}</b></h3>
-              <ul className="list">{banks.map((a) => <li key={a.id}><span className="d">{a.name}</span><span className="v">{brl(Number(a.balance) || 0)}</span></li>)}</ul>
-              {cards.length > 0 && <>
-                <h3 className="acch">Cartão de crédito <b className="neg">{brl(cardDebt)}</b></h3>
-                <ul className="list">{cards.map((a) => <li key={a.id}><span className="d">{a.name}</span><span className="v neg">{brl(Math.abs(Number(a.balance) || 0))}</span></li>)}</ul>
-              </>}
-              <h3 className="acch">Investimentos <b className="pos">{brl(invTotal)}</b></h3>
-              <button className="link" onClick={() => setView("inv")}>Ver investimentos</button>
-            </>);
-          })()}
-        </section>
-        <section className="panel">
           <div className="row"><span className="sec">Onde mais gastou (por compra)</span><button className="link" onClick={() => setView("sum")}>Ver tudo</button></div>
-          {!top.length && <div className="empty">Sem gastos neste mês.</div>}
+          <h3 className="dash-t">{top.length ? `${topCat} lidera: ${brl(-top[0][1])}` : "Sem gastos neste mês"}</h3>
           {top.map(([k, v]) => { const c = catById[k]; return (
             <div className="bar" key={k}>
               <div className="row"><span>{c?.name ?? "Sem categoria"}</span><b className="val neg">{brl(-v)}</b></div>
               <div className="t"><div className="f" style={{ width: `${(v / top[0][1]) * 100}%`, background: c?.color ?? "#c3cad2" }} /></div>
             </div>); })}
           <p className="src">Cartão na data da compra; fatura paga e transferências ficam fora.</p>
+        </section>
+      </div>
+
+      <div className="g55">
+        {RecPanel()}
+        <section className="panel">
+          <span className="sec">Suas contas hoje</span>
+          <h3 className="dash-t">Patrimônio: {brl(total + invTotal - cardDebt)}</h3>
+          <ul className="list">
+            {banks.map((a) => <li key={a.id}><span className="d">Conta · {a.name}</span><span className="v">{brl(Number(a.balance) || 0)}</span></li>)}
+            {cards.map((a) => <li key={a.id}><span className="d">Cartão · {a.name}</span><span className="v neg">{brl(-Math.abs(Number(a.balance) || 0))}</span></li>)}
+            <li><span className="d">Investimentos</span><span className="v pos">{brl(invTotal)}</span></li>
+          </ul>
+          <button className="link" onClick={() => setView("acc")}>Ver extratos</button>
+          <p className="src">Patrimônio = contas + investimentos − dívida dos cartões, pelos saldos que o banco informa.</p>
         </section>
       </div>
     </>);
