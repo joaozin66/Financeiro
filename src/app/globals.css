@@ -195,3 +195,4 @@ body{font-family:var(--b)}
 .ofx-bar .btn{display:inline-flex;align-items:center;cursor:pointer}
 .ofx-bar .btn.dis{opacity:.5;cursor:wait}
 .acc-n{font-size:15px;font-weight:600;min-height:38px;border-radius:8px;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:2px 10px;width:100%}
+.lg-fg{font-size:14px;min-height:28px;margin:-4px 0 6px}

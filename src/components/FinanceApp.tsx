@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import { createClient } from "@/lib/supabase/client";
-import { normalize } from "@/lib/text";
+import { normalize, USER_DOMAIN } from "@/lib/text";
 import { decodeOfx, parseOfx } from "@/lib/ofx";
 import { ptCategory, suggestName } from "@/lib/suggest";
 
@@ -57,6 +57,7 @@ export default function FinanceApp() {
   const [prof, setProf] = useState<Profile | null>(null);
   const [me, setMe] = useState<{ id: string; email: string; created: string; last: string } | null>(null);
   const [pw, setPw] = useState({ a: "", b: "", open: false });
+  const [recMail, setRecMail] = useState<string | null>(null);
   const [similar, setSimilar] = useState(true);
   const [last, setLast] = useState<{ ids: string[]; name: string } | null>(null);
   const [token, setToken] = useState<string | null>(null);
@@ -802,6 +803,17 @@ export default function FinanceApp() {
     await sb.auth.signOut({ scope });
     window.location.href = next;
   }
+  async function saveRecMail(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    const r = await fetch("/api/account/email", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: recMail ?? "" }) }).catch(() => null);
+    const j = r ? await r.json().catch(() => ({})) : {};
+    setBusy(false);
+    if (!r || !r.ok) { setMsg({ t: j.error ?? "Sem conexão. Tente de novo.", err: true }); return; }
+    setMe((m) => (m ? { ...m, email: j.email ?? `${prof?.username}@${USER_DOMAIN}` } : m));
+    setRecMail(null);
+    setMsg({ t: j.email ? `Email de recuperação salvo: ${j.email}. Se esquecer a senha, o link chega nele.` : "Email de recuperação removido." });
+  }
   async function changePw(e: React.FormEvent) {
     e.preventDefault();
     if (pw.a.length < 8) { setMsg({ t: "A senha nova precisa ter pelo menos 8 caracteres.", err: true }); return; }
@@ -820,9 +832,10 @@ export default function FinanceApp() {
       <section className="panel usr">
         <span className="sec">Sua conta</span>
         <div className="usr-h">
-          <span className="usr-a" aria-hidden>{(me?.email ?? "?").slice(0, 1).toUpperCase()}</span>
+          <span className="usr-a" aria-hidden>{(prof?.first_name ?? me?.email ?? "?").slice(0, 1).toUpperCase()}</span>
           <div>
-            <div className="usr-e">{me?.email ?? "Carregando…"}</div>
+            <div className="usr-e">{prof ? `${prof.first_name} ${prof.last_name}`.trim() : ""}{prof?.username ? <span className="tag"> · usuário {prof.username}</span> : null}</div>
+            <div className="tag">{me ? (me.email.endsWith(`@${USER_DOMAIN}`) ? "Sem email de recuperação de senha" : `Email: ${me.email}`) : "Carregando…"}</div>
             <div className="tag">Conectado neste aparelho · último acesso {dt(me?.last ?? "")} · conta criada em {dt(me?.created ?? "").slice(0, 10)}</div>
           </div>
         </div>
@@ -830,8 +843,14 @@ export default function FinanceApp() {
           <button className="btn ghost" disabled={busy} onClick={() => signOut("local", "/login?saiu=1")}>Sair</button>
           <button className="btn ghost" disabled={busy} onClick={() => signOut("local", "/login?trocar=1")}>Entrar com outra conta</button>
           <button className="btn ghost" disabled={busy} onClick={() => setPw({ ...pw, open: !pw.open })}>Trocar senha</button>
+          {prof?.username && <button className="btn ghost" disabled={busy} onClick={() => setRecMail(recMail === null ? (me && !me.email.endsWith(`@${USER_DOMAIN}`) ? me.email : "") : null)}>Email de recuperação</button>}
           <button className="link" disabled={busy} onClick={() => signOut("global", "/login?saiu=todos")}>Sair de todos os aparelhos</button>
         </div>
+        {recMail !== null && (
+          <form className="usr-pw" onSubmit={saveRecMail}>
+            <input type="email" autoComplete="email" placeholder="seu@email.com (vazio para remover)" value={recMail} onChange={(e) => setRecMail(e.target.value)} />
+            <button className="btn" disabled={busy}>Salvar email</button>
+          </form>)}
         {pw.open && (
           <form className="usr-pw" onSubmit={changePw}>
             <input type="password" autoComplete="new-password" placeholder="Senha nova (mín. 8)" value={pw.a} onChange={(e) => setPw({ ...pw, a: e.target.value })} />
