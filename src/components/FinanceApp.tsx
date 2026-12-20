@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/client";
 import { normalize, USER_DOMAIN } from "@/lib/text";
 import { decodeOfx, parseOfx } from "@/lib/ofx";
 import { ptCategory, suggestName } from "@/lib/suggest";
+import * as PV from "@/lib/previsao";
 
 const PluggyConnect = dynamic(() => import("react-pluggy-connect").then((m) => m.PluggyConnect), { ssr: false });
 
@@ -13,7 +14,7 @@ type Acc = { id: string; name: string; type: string; number: string | null; bala
 type Profile = { first_name: string; last_name: string; username: string | null; import_mode: "ofx" | "pluggy"; n_checking: number; n_cards: number; has_investments: boolean; import_start: string | null; balance_start: string | null };
 type Tx = { id: string; account_id: string; date: string; description: string; amount: number; pluggy_category: string | null; category_id: string | null; auto: boolean; transfer_with: string | null; pending?: boolean | null };
 type Item = { id: string; connector_name: string | null; status: string | null; last_sync: string | null };
-type View = "home" | "inbox" | "acc" | "sum" | "inv" | "set";
+type View = "home" | "inbox" | "acc" | "sum" | "cut" | "inv" | "set";
 type Inv = { id: string; item_id: string; name: string; code: string | null; type: string | null; subtype: string | null; issuer: string | null; balance: number | null; amount_original: number | null; amount_profit: number | null; due_date: string | null; rate: number | null; rate_type: string | null; last_twelve_months_rate: number | null; status: string | null };
 type Snap = { day: string; total: number };
 const INV_TYPE: Record<string, string> = { FIXED_INCOME: "Renda fixa", EQUITY: "Ações", ETF: "ETFs", MUTUAL_FUND: "Fundos", SECURITY: "Previdência", COE: "COE", OTHER: "Outros" };
@@ -65,6 +66,12 @@ export default function FinanceApp() {
   const [pick, setPick] = useState("");
   const [pickTo, setPickTo] = useState("");
   const [newCat, setNewCat] = useState({ name: "", kind: "expense" as Cat["kind"], color: "#2e6f8e" });
+  // Itens marcados para cancelar (quem marca é a pessoa); ficam só neste navegador.
+  const [marked, setMarked] = useState<Record<string, boolean>>({});
+  useEffect(() => { try { const v = localStorage.getItem("cortes"); if (v) setTimeout(() => setMarked(JSON.parse(v)), 0); } catch { /* navegador sem armazenamento */ } }, []);
+  const toggleCut = (k: string, v: boolean) => setMarked((p) => { const n = { ...p, [k]: v }; try { localStorage.setItem("cortes", JSON.stringify(n)); } catch { /* ignora */ } return n; });
+  type Saved = { mes: string; corte: string; entrou: number; saiu: number; saldo_fim: number; aperto_de: string; aperto_ate: string; gravado_em: string };
+  const [saved, setSaved] = useState<Saved[]>([]);
 
   const load = useCallback(async () => {
     sb.auth.getUser().then(({ data }) => { const u = data.user; if (u) setMe({ id: u.id, email: u.email ?? "", created: u.created_at, last: u.last_sign_in_at ?? "" }); });
@@ -78,6 +85,8 @@ export default function FinanceApp() {
       sb.from("investments").select("id,item_id,name,code,type,subtype,issuer,balance,amount_original,amount_profit,due_date,rate,rate_type,last_twelve_months_rate,status").order("balance", { ascending: false }),
       sb.from("investment_snapshots").select("day,total").order("day").limit(400),
     ]);
+    // Previsões gravadas (tabela opcional: sem ela, a aferição usa só o teste no passado)
+    sb.from("previsoes").select("mes,corte,entrou,saiu,saldo_fim,aperto_de,aperto_ate,gravado_em").order("corte").then(({ data }) => setSaved(((data as Saved[]) ?? []).map((x) => ({ ...x, entrou: Number(x.entrou), saiu: Number(x.saiu), saldo_fim: Number(x.saldo_fim) }))), () => null);
     const all: Tx[] = [];
     for (let from = 0; ; from += 1000) {
       const { data, error } = await sb.from("transactions")
@@ -140,6 +149,26 @@ export default function FinanceApp() {
   const closedBefore = (m: string) => { const out: string[] = []; const d = new Date(Number(m.slice(0, 4)), Number(m.slice(5)) - 1, 1);
     for (let i = 1; i <= 6; i++) { const x = new Date(d.getFullYear(), d.getMonth() - i, 1); const k = `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`; if (`${k}-01` >= IMPORT_START && !isOpen(k)) out.push(k); } return out; };
   const dm = (iso: string) => iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}` : "—";
+  // ---- previsão de caixa (src/lib/previsao.ts) ----
+  const pin: PV.PInput = useMemo(() => {
+    const cardAcc = accs.find((a) => a.type === "CREDIT" && (a.bill_due_day || a.pluggy_due_date));
+    const banks = accs.filter((a) => a.type !== "CREDIT");
+    const ptx: PV.PTx[] = txs.filter((t) => !t.pending).map((t) => { const c = catById[t.category_id ?? ""]; const card = accById[t.account_id]?.type === "CREDIT";
+      return { id: t.id, date: t.date, desc: t.description, amount: t.amount, card, cat: c?.name ?? "", kind: c?.kind ?? "none", fatura: !card && isFatura(t), carry: isCarry(t) }; });
+    return { txs: ptx, bankBalance: banks.length && banks.every((a) => a.balance !== null) ? banks.reduce((s, a) => s + Number(a.balance), 0) : null,
+      balanceStart: BALANCE_START, importStart: IMPORT_START, dueDay: cardAcc ? cardAcc.bill_due_day ?? Number(cardAcc.pluggy_due_date!.slice(8, 10)) : null };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [txs, accs, cats, BALANCE_START, IMPORT_START]);
+  // O mês da previsão é o da última data da conta corrente, se ele ainda está aberto.
+  const openM = lastBankDay && isOpen(lastBankDay.slice(0, 7)) ? lastBankDay.slice(0, 7) : "";
+  const fc = useMemo(() => (openM ? PV.forecastMonth(pin, openM, lastBankDay) : null), [pin, openM, lastBankDay]);
+  const baseM = openM || (lastBankDay ? lastBankDay.slice(0, 7) : thisMonth());
+  const saldoBase = fc ? fc.fim : lastBankDay ? PV.forecastMonth(pin, baseM, PV.monthEnd(baseM)).fim : 0;
+  useEffect(() => {
+    if (!fc || !me) return;
+    sb.from("previsoes").upsert({ mes: fc.month, corte: fc.cut, entrou: +fc.entrouPrev.toFixed(2), saiu: +fc.saiuPrev.toFixed(2), saldo_fim: +fc.fim.toFixed(2),
+      aperto_de: PV.dateOf(fc.month, fc.aperto.from), aperto_ate: PV.dateOf(fc.month, fc.aperto.to) }, { onConflict: "user_id,mes,corte", ignoreDuplicates: true }).then(() => null, () => null);
+  }, [fc, me, sb]);
   const ruleMap = useMemo(() => new Map(rules.map((r) => [r.pattern, r.category_id])), [rules]);
   const catByName = useMemo(() => Object.fromEntries(cats.map((c) => [c.name, c])), [cats]);
   const suggest = (t: Tx): Cat | undefined => {
@@ -513,6 +542,8 @@ export default function FinanceApp() {
       </section>
       <p className="src">Fatura paga conta como saída da conta; transferências entre suas contas, investimentos e rendimentos ficam fora. Fonte: {srcName} · {nCash} lançamentos · até {dm(upTo)}.</p>
 
+      {fc && month === fc.month && Forecast(fc)}
+
       <div className="g64">
         <section className="panel">
           <span className="sec">Entrou e saiu da conta, 6 meses</span>
@@ -552,6 +583,124 @@ export default function FinanceApp() {
           <p className="src">Patrimônio = contas + investimentos − dívida dos cartões, pelos saldos que o banco informa.</p>
         </section>
       </div>
+    </>);
+  }
+
+  function Forecast(p: PV.Previsao) {
+    const ab = p.aberturaReal;
+    const st = { negativo: ["neg", "Vai faltar"], pouca: ["amb", "Pouca folga"], folgado: ["pos", "Folgado"], variacao: ["", "Sem saldo informado"] }[p.estado];
+    const W = 620, H = 150, pad = 28;
+    const vals = [p.abertura, ...p.dias.map((d) => d.saldo)];
+    const lo = Math.min(0, ...vals), hi = Math.max(...vals, 1);
+    const x = (d: number) => pad + ((d - 0.5) / p.days) * (W - pad - 4), y = (v: number) => 8 + (1 - (v - lo) / (hi - lo || 1)) * (H - 24);
+    const pts = (l: PV.Dia[]) => l.map((d) => `${x(d.d).toFixed(1)},${y(d.saldo).toFixed(1)}`).join(" ");
+    const real = p.dias.filter((d) => d.real), fut = p.dias.filter((d) => !d.real || d.d === p.c);
+    const lista = [...p.eventos.filter((e) => e.tipo !== "ritmo")].sort((a, b) => a.date.localeCompare(b.date));
+    const afer = PV.afericao(pin, p.c, PV.shiftM(p.month, -1));
+    const lado = (e: number) => (Math.abs(e) < 0.005 ? "acertou" : e > 0 ? "previu a mais" : "previu a menos");
+    const pctE = (e: number, r: number) => (r ? `${((e / r) * 100).toLocaleString("pt-BR", { maximumFractionDigits: 1, signDisplay: "always" })}%` : "—");
+    const sv = saved.filter((s) => s.mes < p.month).slice(-3);
+    const y0 = p.month.slice(0, 4), m0 = Number(p.month.slice(5)) - 1, lead = (new Date(Number(y0), m0, 1).getDay() + 6) % 7;
+    const chk = PV.checaFaturas(pin);
+    return (<section className="panel pv-p" style={{ marginTop: 14 }}>
+      <div className="row"><span className="sec">Como deve fechar · estimado</span>{ab && <span className={`pv-st ${st[0]}`}>{st[1]}</span>}</div>
+      <h3 className="dash-t">{ab ? `Deve terminar ${monthName(p.month).split(" ")[0]} com ${brl(p.fim)} na conta` : `Variação estimada desde ${dm(IMPORT_START)}: ${brl(p.fim)}`}</h3>
+      <div className="pv-k">
+        <div><span>Entrou</span><b className="pos">{brl(p.entrouReal)}</b><small>deve chegar a <b className="pos">{brl(p.entrouPrev)}</b></small></div>
+        <div><span>Saiu</span><b className="neg">{brl(-p.saiuReal)}</b><small>deve chegar a <b className="neg">{brl(-p.saiuPrev)}</b></small></div>
+        <div><span>Dias que apertam</span><b>{dm(PV.dateOf(p.month, p.aperto.from))} a {dm(PV.dateOf(p.month, p.aperto.to))}</b><small>{ab ? "saldo mais baixo" : "variação mais baixa"}: <b className={ab && p.aperto.saldo < 0 ? "neg" : ""}>{brl(p.aperto.saldo)}</b></small></div>
+      </div>
+      <svg className="pv-ch" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Saldo da conta dia a dia; o mais baixo é ${brl(p.aperto.saldo)} no dia ${p.aperto.d}`}>
+        <rect x={x(p.aperto.from) - 6} y="4" width={x(p.aperto.to) - x(p.aperto.from) + 12} height={H - 20} className="pv-band" />
+        {lo < 0 && <line x1={pad} x2={W - 4} y1={y(0)} y2={y(0)} className="pv-zero" />}
+        <polyline points={pts(real)} className="pv-real" />
+        <polyline points={pts(fut)} className="pv-fut" />
+        {p.dias.map((d) => <circle key={d.d} cx={x(d.d)} cy={y(d.saldo)} r={d.d === p.aperto.d ? 4 : 2.2} className={d.real ? "pv-dr" : "pv-df"}><title>{`${dm(d.date)}: ${brl(d.saldo)}${d.real ? "" : " (estimado)"}`}</title></circle>)}
+        <text x="2" y={y(hi) + 4} className="pv-ax">{brl(hi).replace(/,\d+$/, "")}</text>
+        <text x="2" y={y(lo) + 4} className="pv-ax">{brl(lo).replace(/,\d+$/, "")}</text>
+        {[1, 10, 20, p.days].map((d) => <text key={d} x={x(d)} y={H - 2} className="pv-ax" textAnchor="middle">{d}</text>)}
+      </svg>
+      <div className="legend"><span><i className="pv-lr" />Real até {dm(p.cut)}</span><span><i className="pv-lf" />Estimado</span><span><i className="pv-lb" />Dias que apertam</span></div>
+      <p className="src">{p.ritmo.prev > 0 ? `Gastos do dia a dia ${p.pace ? "pelo seu ritmo até agora" : "pelo seu normal (menos de 7 dias no mês)"}: ${brl(-p.ritmo.prev)} no mês. ` : ""}Entradas: só o que já entrou e o que entra todo mês. Compra no cartão sai da conta no vencimento da fatura.</p>
+      <details className="pv-d"><summary>O que ainda vai cair ({lista.length})</summary>
+        <ul className="list">{lista.map((e, i) => <li key={i}><span className="d">{dm(e.date)} · {e.desc}<span className="tag"> · {e.tipo === "fatura" ? "fatura (estimada pelas compras do ciclo)" : e.tipo === "parcela" ? "parcela" : e.interno ? "entre suas contas" : "todo mês"}</span></span><span className={`v ${e.amount < 0 ? "neg" : "pos"}`}>{brl(e.amount)}</span></li>)}
+          {p.naoCaiu.map((it) => <li key={it.key + it.day}><span className="d">dia {it.day} · {it.desc}<span className="tag"> · costuma cair e não caiu; fora da conta</span></span><span className="v">{brl(it.value)}</span></li>)}
+        </ul>
+      </details>
+      <details className="pv-d"><summary>Dia a dia</summary>
+        <div className="cal-g">{["seg", "ter", "qua", "qui", "sex", "sáb", "dom"].map((d) => <span key={d} className="cal-h">{d}</span>)}
+          {Array.from({ length: lead }, (_, i) => <span key={`e${i}`} />)}
+          {p.dias.map((d) => <div key={d.d} className={`cal-d${d.d >= p.aperto.from && d.d <= p.aperto.to ? " pv-tight" : !d.real ? " pv-est" : ""}`}>
+            <span className="cal-n">{d.d}</span>{Math.abs(d.flow) >= 0.005 && <span className={`cal-v ${d.flow > 0 ? "pos" : ""}`}>{brl(d.flow)}</span>}<span className="cal-c">{d.top}</span></div>)}
+        </div>
+        <p className="src">Rosa: dias que apertam. Amarelo: estimado. Valor: quanto entrou ou saiu da conta no dia.</p>
+      </details>
+      <details className="pv-d"><summary>Quanto a previsão erra</summary>
+        {sv.length > 0 && <p className="tag">Previsões gravadas: {sv.map((s) => { const r = PV.forecastMonth(pin, s.mes, PV.monthEnd(s.mes)); return `${monthName(s.mes).split(" ")[0]} (feita em ${dm(s.corte)}): saída ${brl(-s.saiu)}, real ${brl(-r.saiuReal)}, ${lado(s.saiu - r.saiuReal)}`; }).join(" · ")}</p>}
+        {afer.length ? (<div className="pv-t" role="table">
+          <div className="pv-r pv-h" role="row"><span>Teste no passado</span><span className="n">Saída prevista</span><span className="n">Real</span><span className="n">Erro</span><span>Lado</span></div>
+          {afer.map((a) => { const e = a.prevSai - a.realSai; return <div className="pv-r" role="row" key={a.month}><span>{monthName(a.month).split(" ")[0]} (do dia {a.cutDay})</span><span className="n">{brl(-a.prevSai)}</span><span className="n">{brl(-a.realSai)}</span><span className="n">{brl(Math.abs(e))} · {pctE(e, a.realSai)}</span><span>{lado(e)}</span></div>; })}
+        </div>) : <p className="tag">Ainda não há meses fechados para testar.</p>}
+        <p className="src">Teste: escondi o resto de cada um dos 3 últimos meses fechados e projetei do mesmo dia de hoje. O erro aparece como é, sem ajuste.</p>
+      </details>
+      <details className="pv-d"><summary>Como calculei</summary>
+        <p className="tag">Conta que se repete (2 dos 3 últimos meses, mesmo dia ± 4): pelo valor de sempre, no dia dela. Parcela: as que restam, lidas de “3/10”. Fatura: soma das compras do ciclo, no vencimento. O resto dos gastos da conta: o ritmo até {dm(p.cut)} esticado até o fim do mês. Pagamento de fatura e rendimento não são gasto nem receita. O seu normal usa {p.hist ? `${p.hist} ${p.hist > 1 ? "meses fechados" : "mês fechado"}` : "nenhum mês fechado (sem histórico)"}.{chk && chk.total ? ` Faturas conferidas: ${chk.ok} de ${chk.total} batem com as compras do ciclo.` : ""}{!pin.dueDay ? " Sem dia de pagamento da fatura: informe em Contas e lançamentos para a fatura entrar na previsão." : ""}</p>
+      </details>
+      <p className="src">Fonte: {srcName} · conta até {dm(p.cut)} · {ab ? `saldo inicial do mês ${brl(p.abertura)}` : "sem saldo informado"}.</p>
+    </section>);
+  }
+
+  function Cut() {
+    const lista = PV.cancelaveis(pin, baseM);
+    const on = (c: PV.Corte) => marked[c.key] ?? !c.seguro;
+    const skip = new Set(lista.filter(on).map((c) => c.key));
+    const livre = -lista.filter(on).reduce((s, c) => s + (c.anual ? c.value / 12 : c.value), 0);
+    const tudo = -lista.reduce((s, c) => s + (c.anual ? c.value / 12 : c.value), 0);
+    const cutDate = fc ? fc.cut : PV.monthEnd(baseM);
+    const sem = PV.nextMonths(pin, baseM, saldoBase, cutDate, new Set());
+    const com = PV.nextMonths(pin, baseM, saldoBase, cutDate, skip);
+    const base = fc ?? PV.forecastMonth(pin, baseM, PV.monthEnd(baseM));
+    const exc = PV.excessos(pin, base);
+    const parc = PV.parcelasAbertas(pin);
+    const parcMes = -parc.reduce((s, p) => s + p.value, 0);
+    const ab = !!saldoBase && base.aberturaReal;
+    const mN = (m: string) => monthName(m).split(" ")[0].replace(/^./, (c) => c.toUpperCase());
+    return (<>
+      <div className="row"><h1 style={{ margin: 0 }}>O que dá para cortar</h1><span className="tag">a partir de {mN(PV.shiftM(baseM, 1))}</span></div>
+      <div className="g55">
+        <section className="panel">
+          <span className="sec">Dá para cancelar · gasto por compra</span>
+          <h3 className="dash-t">{lista.length ? `Marcados liberam ${brl(livre)} por mês` : "Nada que se resolva cancelando"}</h3>
+          <ul className="list">{lista.map((c) => <li key={c.key + c.day}>
+            <label className="pv-c"><input type="checkbox" checked={on(c)} onChange={(e) => toggleCut(c.key, e.target.checked)} /><span className="d">{c.desc}<span className="tag"> · {c.cat} · {c.card ? "cartão" : "conta"}{c.anual ? ` · anual, mês ${c.anual}` : ` · ${c.months} meses`}</span></span></label>
+            <span className="v neg">{brl(c.value)}</span></li>)}</ul>
+          <p className="src">Assinaturas, Lazer e Seguros que se repetem. Seguro vem desmarcado. Aluguel, escola, saúde, financiamento e imposto nunca entram.</p>
+        </section>
+        <section className="panel">
+          <span className="sec">Acima do seu normal · gasto do dia a dia</span>
+          <h3 className="dash-t">{exc.length ? `${exc[0].cat}: ${brl(-exc[0].excesso)} acima` : base.open && !base.pace ? "Menos de 7 dias no mês: cedo para comparar" : "Nada acima do normal"}</h3>
+          <ul className="list">{exc.slice(0, 5).map((e) => <li key={e.cat}><span className="d">{e.cat || "A classificar"}<span className="tag"> · {base.open ? "deve fechar em" : "fechou em"} {brl(-e.valor)}; normal {brl(-e.normal)}</span></span><span className="v neg">{brl(-e.excesso)}</span></li>)}</ul>
+          {exc.length > 0 && tudo > 0 && <p className="tag">O excesso de {exc[0].cat} é {(exc[0].excesso / tudo).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} vezes tudo o que dá para cancelar.</p>}
+          <p className="src">Não se marca “gastar menos”: fica à vista para não parecer que cancelar resolve tudo.{base.open ? " Mês aberto: pelo ritmo esticado." : ""}</p>
+        </section>
+      </div>
+      <section className="panel" style={{ marginTop: 14 }}>
+        <span className="sec">Próximos 3 meses · estimado</span>
+        <h3 className="dash-t">{ab ? `Em ${mN(sem[2].month).toLowerCase()}: ${brl(sem[2].fim)} sem corte, ${brl(com[2].fim)} com o corte` : `Variação em 3 meses: ${brl(sem[2].fim - saldoBase)} sem corte, ${brl(com[2].fim - saldoBase)} com o corte`}</h3>
+        <div className="pv-t" role="table">
+          <div className="pv-r pv-h" role="row"><span>Mês</span><span className="n">Entra</span><span className="n">Sai</span><span className="n">Fatura</span><span className="n">{ab ? "Saldo no fim" : "Variação"}</span><span className="n">Com o corte</span></div>
+          {sem.map((x, i) => <div className="pv-r" role="row" key={x.month}><span>{mN(x.month)}</span><span className="n pos">{brl(x.entra)}</span><span className="n neg">{brl(-x.sai)}</span><span className="n neg">{brl(x.fatura)}</span>
+            <span className={`n ${ab && x.menor < 0 ? "neg" : ""}`}>{brl(ab ? x.fim : x.fim - saldoBase)}</span><span className="n">{brl(ab ? com[i].fim : com[i].fim - saldoBase)}</span></div>)}
+        </div>
+        {ab && sem.some((x) => x.menor < 0) && <p className="tag neg">A conta fica negativa em {sem.filter((x) => x.menor < 0).map((x) => `${mN(x.month)} (dia ${x.menorDia})`).join(", ")}.{com.every((x) => x.menor >= 0) ? " Com o corte, não." : parcMes > livre ? " Cortar não basta: as parcelas pesam mais." : ""}</p>}
+        <p className="src">Entra: só o que entra todo mês. Sai: contas no dia, parcelas que restam, fatura pelo ciclo e o dia a dia pelo seu normal. Quanto mais longe, menos confiável.</p>
+      </section>
+      <section className="panel" style={{ marginTop: 14 }}>
+        <span className="sec">Parcelas em aberto</span>
+        <h3 className="dash-t">{parc.length ? `Faltam ${brl(parc.reduce((s, p) => s + p.total, 0))} em ${parc.length} compra${parc.length > 1 ? "s" : ""}` : "Nenhuma parcela em aberto"}</h3>
+        <ul className="list">{parc.map((p) => <li key={p.key}><span className="d">{p.desc}<span className="tag"> · {p.k}/{p.n} · {brl(p.value)} por mês até {mN(p.ate).toLowerCase()}/{p.ate.slice(0, 4)}</span></span><span className="v neg">{brl(p.total)}</span></li>)}</ul>
+        <p className="src">Lidas de “Parcela 3/10” na descrição: o que falta se lê, não se estima.</p>
+      </section>
     </>);
   }
 
@@ -921,7 +1070,7 @@ export default function FinanceApp() {
     </>);
   }
 
-  const tabs: [View, string][] = [["home", "O mês"], ["inbox", "Classificar"], ["acc", "Contas e lançamentos"], ["sum", "Categorias"], ["inv", "Investimentos"], ["set", "Ajustes"]];
+  const tabs: [View, string][] = [["home", "O mês"], ["inbox", "Classificar"], ["acc", "Contas e lançamentos"], ["sum", "Categorias"], ["cut", "Cortar"], ["inv", "Investimentos"], ["set", "Ajustes"]];
   const shownTabs = tabs.filter(([v]) => v !== "inv" || !prof || prof.has_investments || invs.length > 0);
 
   return (
@@ -938,7 +1087,7 @@ export default function FinanceApp() {
         {msg && <p className={`msg${msg.err ? " err" : ""}`} role="status">{msg.t}</p>}
         <main>
           {loading ? <div className="empty">Carregando…</div>
-            : view === "home" ? Home() : view === "inbox" ? Inbox() : view === "acc" ? Accounts() : view === "sum" ? Summary() : view === "inv" ? Investments() : Settings()}
+            : view === "home" ? Home() : view === "inbox" ? Inbox() : view === "acc" ? Accounts() : view === "sum" ? Summary() : view === "cut" ? Cut() : view === "inv" ? Investments() : Settings()}
         </main>
       </div>
       <nav className="tabs" role="tablist">
